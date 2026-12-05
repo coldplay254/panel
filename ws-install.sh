@@ -36,37 +36,16 @@ apt-get install -y openssh-server stunnel4 openssl curl python3 iproute2 iptable
 mkdir -p /etc/sshws
 
 # ---------- ports ----------
-echo -e "${YELLOW}[2/10] Choosing ports...${NC}"
-# stop our own services first so a re-run doesn't see its own ports as busy
-WS_WAS_ENABLED=0; WSS_WAS_ENABLED=0
-systemctl is-enabled --quiet ws-proxy 2>/dev/null && WS_WAS_ENABLED=1
-systemctl is-enabled --quiet ws-tls 2>/dev/null && WSS_WAS_ENABLED=1
-systemctl stop ws-proxy ws-tls ws-tls-backend 2>/dev/null
-
-RESERVED=""
+echo -e "${YELLOW}[2/10] Ports...${NC}"
+# The installer does not open any port on its own. Ports are chosen in the panel
+# (SSH Manager > Ports). A re-run keeps the ports that were chosen before.
+systemctl stop ws-proxy ws-tls 2>/dev/null
 port_listening() { ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]$1\$"; }
-port_busy() { [[ $1 == "$RESERVED" ]] || port_listening "$1"; }
+WS_PORT=$(cat /etc/sshws/ws_port 2>/dev/null)
+WSS_PORT=$(cat /etc/sshws/wss_port 2>/dev/null)
+UDPGW_PORT=$(cat /etc/sshws/udpgw_port 2>/dev/null)
+echo -e "  No ports are opened by the installer. Choose them in the panel."
 
-ask_port() {   # ask_port <label> <default> <fallback>
-    local label=$1 p=$2 fallback=$3 np
-    while true; do
-        if [[ ! $p =~ ^[0-9]+$ || $p -lt 1 || $p -gt 65535 ]]; then
-            echo -e "${RED}'$p' is not a valid port.${NC}" >&2
-        elif ! port_busy "$p"; then
-            break
-        else
-            echo -e "${YELLOW}Port $p is already used by another service (nginx? the SSH-over-TLS script?).${NC}" >&2
-        fi
-        read -r -p "Enter another port for $label [$fallback]: " np </dev/tty
-        p=${np:-$fallback}
-    done
-    echo "$p"
-}
-
-WS_PORT=$(cat /etc/sshws/ws_port 2>/dev/null || echo 80)
-WSS_PORT=$(cat /etc/sshws/wss_port 2>/dev/null || echo 443)
-echo "$WS_PORT" > /etc/sshws/ws_port
-echo "$WSS_PORT" > /etc/sshws/wss_port
 # ---------- domain ----------
 OLD_DOMAIN=$(cat /etc/sshws/domain 2>/dev/null)
 DOMAIN=${WS_DOMAIN:-}
@@ -113,7 +92,7 @@ if [[ -n $DOMAIN ]]; then
             certbot certonly --standalone -d "$DOMAIN" --non-interactive --agree-tos \
                 --register-unsafely-without-email \
                 --pre-hook "systemctl stop ws-proxy || true" \
-                --post-hook "systemctl is-enabled --quiet ws-proxy && systemctl start ws-proxy || true" >/tmp/certbot.log 2>&1 \
+                --post-hook "systemctl start ws-proxy || true" >/tmp/certbot.log 2>&1 \
                 || echo -e "${YELLOW}Let's Encrypt failed (see /tmp/certbot.log). Using a self-signed certificate.${NC}"
         fi
     fi
@@ -130,7 +109,7 @@ if [[ -n $DOMAIN ]]; then
 cat "\$RENEWED_LINEAGE/privkey.pem" "\$RENEWED_LINEAGE/fullchain.pem" > ${PEM}
 chmod 600 ${PEM}
 systemctl try-restart ws-tls
-systemctl restart ws-panel 2>/dev/null || true
+systemctl try-restart ws-panel 2>/dev/null || true
 HOOK
         chmod +x /etc/letsencrypt/renewal-hooks/deploy/sshws.sh
         CERT_TYPE="Let's Encrypt"
@@ -194,8 +173,7 @@ SSH_PORT=$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}')
 SSH_PORT=${SSH_PORT:-22}
 
 # ---------- udpgw ----------
-UDPGW_PORT=${UDPGW_PORT:-7300}
-echo -e "${YELLOW}[6/10] Installing udpgw on port ${UDPGW_PORT}...${NC}"
+echo -e "${YELLOW}[6/10] Installing udpgw...${NC}"
 UDPGW_BIN=$(command -v badvpn-udpgw)
 
 build_udpgw() {
@@ -238,7 +216,8 @@ After=network.target
 Type=simple
 User=nobody
 NoNewPrivileges=true
-ExecStart=${UDPGW_BIN} --listen-addr 127.0.0.1:${UDPGW_PORT} --max-clients 1000 --max-connections-for-client 20 --loglevel warning
+EnvironmentFile=-/etc/sshws/udpgw.env
+ExecStart=${UDPGW_BIN} --listen-addr 127.0.0.1:\${UDPGW_PORT} --max-clients 1000 --max-connections-for-client 20 --loglevel warning
 Restart=always
 RestartSec=3
 
@@ -246,16 +225,14 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
     systemctl daemon-reload
-    systemctl enable udpgw >/dev/null 2>&1
-    systemctl restart udpgw
-    echo "$UDPGW_PORT" > /etc/sshws/udpgw_port
+    systemctl disable udpgw >/dev/null 2>&1   # the panel switches it on when a port is chosen
 else
     echo -e "${RED}Could not install udpgw. Everything else is installed.${NC}"
     rm -f /etc/sshws/udpgw_port
 fi
 
 # ---------- websocket proxy ----------
-echo -e "${YELLOW}[7/10] Installing WebSocket proxy on ports ${WS_PORT} and ${WSS_PORT}...${NC}"
+echo -e "${YELLOW}[7/10] Installing the WebSocket proxy...${NC}"
 cat > /usr/local/bin/ws-proxy.py << 'PY_EOF'
 #!/usr/bin/env python3
 # SSH WebSocket proxy - Script by Coldplay
@@ -271,7 +248,7 @@ import asyncio
 import os
 import re
 
-LISTEN_HOST = os.environ.get("WS_HOST", "0.0.0.0")
+LISTEN_HOST = os.environ.get("WS_BIND", "0.0.0.0")
 LISTEN_PORT = int(os.environ.get("WS_PORT", "80"))
 SSH_HOST = "127.0.0.1"
 SSH_PORT = int(os.environ.get("SSH_PORT", "22"))
@@ -414,19 +391,6 @@ chmod 755 /usr/local/bin/ws-proxy.py
 
 # TLS front: stunnel on the TLS port forwards to the plain WebSocket proxy
 STUNNEL_BIN=$(command -v stunnel4 || command -v stunnel)
-cat > /etc/sshws/stunnel.conf << EOF
-foreground = yes
-cert = ${PEM}
-client = no
-socket = a:SO_REUSEADDR=1
-socket = l:TCP_NODELAY=1
-socket = r:TCP_NODELAY=1
-
-[ws-tls]
-accept = ${WSS_PORT}
-connect = 127.0.0.1:19081
-EOF
-
 cat > /etc/systemd/system/ws-proxy.service << EOF
 [Unit]
 Description=SSH WebSocket proxy
@@ -435,7 +399,7 @@ After=network.target
 [Service]
 Type=simple
 User=nobody
-Environment=WS_PORT=${WS_PORT}
+EnvironmentFile=-/etc/sshws/ws.env
 Environment=SSH_PORT=${SSH_PORT}
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
@@ -465,18 +429,8 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 EOF
 
-# Independent loopback backend for TLS, never exposed publicly.
-sed -e 's/Description=SSH WebSocket proxy/Description=Private TLS WebSocket backend/' -e 's/^Environment=WS_PORT=.*/Environment=WS_PORT=19081\nEnvironment=WS_HOST=127.0.0.1/' /etc/systemd/system/ws-proxy.service > /etc/systemd/system/ws-tls-backend.service
-mkdir -p /etc/systemd/system/ws-tls.service.d
-cat > /etc/systemd/system/ws-tls.service.d/backend.conf <<'UNIT'
-[Unit]
-Requires=ws-tls-backend.service
-After=ws-tls-backend.service
-UNIT
 systemctl daemon-reload
-systemctl disable --now ws-proxy ws-tls ws-tls-backend >/dev/null 2>&1 || true
-if [[ $WS_WAS_ENABLED == 1 ]]; then systemctl enable --now ws-proxy || exit 1; fi
-if [[ $WSS_WAS_ENABLED == 1 ]]; then systemctl enable --now ws-tls || exit 1; fi
+systemctl disable ws-proxy ws-tls >/dev/null 2>&1   # the panel switches them on when a port is chosen
 
 # ---------- speed-limit helper ----------
 echo -e "${YELLOW}[8/10] Installing per-user limits and torrent blocking...${NC}"
@@ -935,7 +889,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 SSHWS_DIR = os.environ.get("SSHWS_DIR", "/etc/sshws")
 CONF_FILE = os.path.join(SSHWS_DIR, "panel.json")
@@ -1741,11 +1695,123 @@ def panel_info():
     host = domain or ip
     return {
         "host": host, "domain": domain, "ip": ip,
-        "ws_port": read_text(os.path.join(SSHWS_DIR, "ws_port"), "80"),
-        "wss_port": read_text(os.path.join(SSHWS_DIR, "wss_port"), "443"),
+        "ws_port": read_text(os.path.join(SSHWS_DIR, "ws_port"), ""),
+        "wss_port": read_text(os.path.join(SSHWS_DIR, "wss_port"), ""),
         "udpgw": read_text(os.path.join(SSHWS_DIR, "udpgw_port")),
         "payload": f"GET / HTTP/1.1[crlf]Host: {host}[crlf]Upgrade: websocket[crlf][crlf]",
     }
+
+
+# ------------------------------------------------------------------ ports (chosen in the panel, nothing is automatic)
+PORT_LABELS = {"ws": "WebSocket", "wss": "WebSocket (TLS)", "udpgw": "UDPGW"}
+PORT_UNITS = {"ws": "ws-proxy", "wss": "ws-tls", "udpgw": "udpgw"}
+INTERNAL_WS = 10080            # where the TLS front reaches the proxy when the public WebSocket port is off
+PEM_FILE = os.path.join(SSHWS_DIR, "ssh-ws.pem")
+PORT_LOCK = threading.Lock()
+
+
+def ports_current():
+    return {k: read_text(os.path.join(SSHWS_DIR, k + "_port"), "").strip() for k in PORT_LABELS}
+
+
+def udpgw_installed():
+    return os.path.exists("/etc/systemd/system/udpgw.service")
+
+
+def port_bindable(port):
+    with socket.socket() as s:
+        try:
+            s.bind(("0.0.0.0", port))
+            return True
+        except OSError:
+            return False
+
+
+def validate_ports(body):
+    cur = ports_current()
+    owned = {v for v in cur.values() if v}          # ports our own services hold now may be reassigned
+    new = {}
+    for k, label in PORT_LABELS.items():
+        raw = str(body.get(k, "") or "").strip()
+        if not raw:
+            new[k] = ""
+            continue
+        if not raw.isdigit() or not 1 <= int(raw) <= 65535:
+            raise ApiError(f"{label} port must be a number from 1 to 65535")
+        new[k] = str(int(raw))
+    used = [v for v in new.values() if v]
+    if len(used) != len(set(used)):
+        raise ApiError("Each service needs its own port")
+    conf = CONF or load_conf() or {}
+    reserved = {str(conf.get("port", "")): "the panel", str(SSH_PORT): "OpenSSH", str(INTERNAL_WS): "the internal WebSocket link"}
+    for k, v in new.items():
+        if not v:
+            continue
+        if v in reserved:
+            raise ApiError(f"Port {v} is used by {reserved[v]}")
+        if v not in owned and not port_bindable(int(v)):
+            raise ApiError(f"Port {v} is already in use by another service")
+    if new["udpgw"] and not udpgw_installed():
+        raise ApiError("udpgw is not installed on this server")
+    if new["wss"] and not os.path.exists(PEM_FILE):
+        raise ApiError("No TLS certificate was found. Re-run the installer to create one.")
+    return new
+
+
+def ufw_active():
+    rc, text = run(["ufw", "status"], timeout=10)
+    return rc == 0 and "Status: active" in text
+
+
+def apply_ports(new=None):
+    """Writes the port files and the service settings from them, then (re)starts or stops each service."""
+    with PORT_LOCK:
+        old = ports_current()
+        ports = new if new is not None else old
+        for k, v in ports.items():
+            path = os.path.join(SSHWS_DIR, k + "_port")
+            if v:
+                atomic_write(path, v + "\n", 0o644)
+            elif os.path.exists(path):
+                os.remove(path)
+        ws, wss, ud = ports["ws"], ports["wss"], ports["udpgw"]
+        listen = ws or (str(INTERNAL_WS) if wss else "")
+        atomic_write(os.path.join(SSHWS_DIR, "ws.env"),
+                     f"WS_PORT={listen or 80}\nWS_BIND={'0.0.0.0' if ws else '127.0.0.1'}\n", 0o644)
+        atomic_write(os.path.join(SSHWS_DIR, "udpgw.env"), f"UDPGW_PORT={ud or 7300}\n", 0o644)
+        atomic_write(os.path.join(SSHWS_DIR, "stunnel.conf"),
+                     "foreground = yes\ncert = " + PEM_FILE + "\nclient = no\nsocket = a:SO_REUSEADDR=1\n"
+                     "socket = l:TCP_NODELAY=1\nsocket = r:TCP_NODELAY=1\n\n[ws-tls]\n"
+                     f"accept = {wss or 443}\nconnect = 127.0.0.1:{listen or 80}\n", 0o644)
+        run(["systemctl", "daemon-reload"], timeout=20)
+        # proxy first: the TLS front forwards to it
+        for key, on in (("ws", bool(listen)), ("wss", bool(wss)), ("udpgw", bool(ud) and udpgw_installed())):
+            unit = PORT_UNITS[key] if key != "ws" else "ws-proxy"
+            if key == "udpgw" and not udpgw_installed():
+                continue
+            if on:
+                run(["systemctl", "enable", unit], timeout=20)
+                run(["systemctl", "restart", unit], timeout=30)
+            else:
+                run(["systemctl", "disable", "--now", unit], timeout=30)
+        if new is not None and ufw_active():
+            for k in ("ws", "wss"):
+                if old[k] and old[k] != ports[k]:
+                    run(["ufw", "delete", "allow", old[k] + "/tcp"], timeout=15)
+                if ports[k] and old[k] != ports[k]:
+                    run(["ufw", "allow", ports[k] + "/tcp"], timeout=15)
+        log("ports applied: " + ", ".join(f"{k}={v or 'off'}" for k, v in ports.items()))
+    return ports_current()
+
+
+def ports_info():
+    cur = ports_current()
+    active = {}
+    for key, unit in PORT_UNITS.items():
+        active[key] = bool(cur[key]) and run(["systemctl", "is-active", unit], timeout=5)[1] == "active"
+    conf = CONF or load_conf() or {}
+    return {"ports": cur, "active": active, "internal": INTERNAL_WS, "panel_port": conf.get("port"),
+            "ssh_port": SSH_PORT, "udpgw_installed": udpgw_installed(), "cert": os.path.exists(PEM_FILE)}
 
 
 def user_row(name, u):
@@ -2196,26 +2262,6 @@ class Handler(BaseHTTPRequestHandler):
             if not self.same_origin() or not hmac.compare_digest(self.headers.get("X-CSRF-Token", ""), sess["csrf"]):
                 return self.fail("Request rejected (security check failed). Reload the page.", 403)
 
-        if rel == "/tunnel-settings":
-            if method == "GET": return self.json_reply({"ok": True, **tunnel_settings()})
-            if method == "POST": return self.json_reply({"ok": True, **apply_tunnel_settings(self.read_json())})
-        if rel.startswith("/xray/"):
-            target = rel[len("/xray"):]
-            allowed = (method == "GET" and target in ("/inbounds/list", "/server/status")) or (method == "POST" and (target in ("/inbounds/add", "/inbounds/addClient", "/inbounds/onlines", "/server/restartXrayService", "/server/stopXrayService") or re.fullmatch(r"/inbounds/(?:update/[0-9]+|del/[0-9]+|updateClient/[A-Za-z0-9_.@%+-]+|[0-9]+/delClientByEmail/[A-Za-z0-9_.@%+-]+)", target)))
-            if not allowed:
-                return self.fail("Unsupported Xray operation", 404)
-            data = self.read_json() if method == "POST" else None
-            if target == "/inbounds/add":
-                port = int(data.get("port", 0))
-                if not 1 <= port <= 65535:
-                    raise ApiError("Invalid port", 400)
-                with socket.socket() as probe:
-                    try:
-                        probe.bind(("0.0.0.0", port))
-                    except OSError:
-                        raise ApiError("TCP port already occupied", 409)
-            return self.json_reply({"ok": True, "data": xray_call(method, target, data)})
-
         if method == "GET":
             if rel == "/status":
                 return self.json_reply({"ok": True, **STATS.snapshot()})
@@ -2225,6 +2271,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_reply({"ok": True, **panel_info(), "panel_port": CONF["port"],
                                         "panel_path": CONF["path"], "version": VERSION,
                                         "tracking": TRACKER.ok})
+            if rel == "/ports":
+                return self.json_reply({"ok": True, **ports_info()})
             if rel == "/backup":
                 stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M")
                 body = json.dumps(make_backup(), indent=2).encode()
@@ -2239,6 +2287,9 @@ class Handler(BaseHTTPRequestHandler):
                     "Set-Cookie", f"sshm=; Path=/{CONF['path']}/; HttpOnly; SameSite=Strict; Max-Age=0")])
             if rel == "/users":
                 return self.json_reply(add_user(self.read_json()))
+            if rel == "/ports":
+                apply_ports(validate_ports(self.read_json()))
+                return self.json_reply({"ok": True, **ports_info()})
             if rel == "/restore":
                 return self.json_reply(restore_backup(self.read_json()))
             if rel == "/password":
@@ -2260,98 +2311,6 @@ class Handler(BaseHTTPRequestHandler):
                 sync_lock(name)        # the user may have been blocked only because of the data limit
                 return self.json_reply({"ok": True})
         return self.fail("Not found", 404)
-
-
-
-def tunnel_settings():
-    return {"ws_port": int(read_text(SSHWS_DIR + "/ws_port", "80")),
-            "wss_port": int(read_text(SSHWS_DIR + "/wss_port", "443")),
-            "ws_enabled": run(["systemctl", "is-active", "--quiet", "ws-proxy"])[0] == 0,
-            "wss_enabled": run(["systemctl", "is-active", "--quiet", "ws-tls"])[0] == 0}
-
-
-def apply_tunnel_settings(data):
-    import fcntl
-    from pathlib import Path
-    with open(SSHWS_DIR + "/tunnel.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        old = tunnel_settings()
-        try:
-            ports = [int(data[k]) for k in ("ws_port", "wss_port")]
-            enabled = [data[k] is True for k in ("ws_enabled", "wss_enabled")]
-        except (KeyError, ValueError, TypeError):
-            raise ApiError("Invalid settings", 400)
-        if any(not 1 <= p <= 65535 or p == 19081 for p in ports) or (all(enabled) and ports[0] == ports[1]):
-            raise ApiError("Invalid or conflicting ports (19081 is reserved)", 400)
-        paths = [Path('/etc/systemd/system/ws-proxy.service'), Path(SSHWS_DIR + '/stunnel.conf'), Path(SSHWS_DIR + '/ws_port'), Path(SSHWS_DIR + '/wss_port')]
-        saved = [p.read_text() for p in paths]
-        units = ['ws-proxy', 'ws-tls', 'ws-tls-backend']
-        def ctl(*args):
-            rc, msg = run(['systemctl', *args])
-            if rc: raise RuntimeError(msg)
-        def activate(flags):
-            for unit, flag in zip(units, [flags[0], flags[1], flags[1]]):
-                if not flag: ctl('disable', '--now', unit)
-            if flags[1]: ctl('enable', '--now', units[2]); ctl('enable', '--now', units[1])
-            if flags[0]: ctl('enable', '--now', units[0])
-        try:
-            ctl('stop', *units)
-            for port, flag in zip(ports, enabled):
-                if flag:
-                    with socket.socket() as probe: probe.bind(('0.0.0.0', port))
-            paths[0].write_text(re.sub(r'(?m)^Environment=WS_PORT=.*$', 'Environment=WS_PORT='+str(ports[0]), saved[0]))
-            paths[1].write_text(re.sub(r'(?m)^accept = .*$', 'accept = '+str(ports[1]), saved[1]))
-            paths[2].write_text(str(ports[0])+'\n'); paths[3].write_text(str(ports[1])+'\n')
-            ctl('daemon-reload'); activate(enabled)
-            time.sleep(1)
-            actual = tunnel_settings()
-            if [actual['ws_enabled'], actual['wss_enabled']] != enabled: raise RuntimeError('Service failed to start')
-        except Exception:
-            run(['systemctl','stop',*units])
-            for p, value in zip(paths,saved): p.write_text(value)
-            try: ctl('daemon-reload'); activate([old['ws_enabled'],old['wss_enabled']])
-            except Exception: raise ApiError('Apply and rollback failed; inspect systemd', 500)
-            raise ApiError('Port unavailable or service failed; previous settings restored', 409)
-        # Never delete pre-existing firewall rules belonging to other protocols.
-        if 'Status: active' in run(['ufw','status'])[1]:
-            for port, flag in zip(ports,enabled):
-                if flag: run(['ufw','allow',str(port)+'/tcp'])
-        return actual
-
-
-# Xray adapter: fixed local origin, no arbitrary upstream routes.
-def xray_call(method, rel, data=None):
-    import urllib.request as ur
-    import http.cookiejar
-    import urllib.parse
-    try:
-        with open(os.path.join(SSHWS_DIR, "xray-api.json")) as f:
-            cfg = json.load(f)
-    except FileNotFoundError:
-        raise ApiError("Xray is not configured. See the installation guide.", 503)
-    port = int(cfg["port"])
-    path = cfg.get("path", "").strip("/")
-    if not 1 <= port <= 65535 or not re.fullmatch(r"[A-Za-z0-9_/-]*", path) or "//" in path:
-        raise ApiError("Invalid local Xray configuration", 503)
-    base = "http://127.0.0.1:" + str(port) + ("/" + path if path else "")
-    class NoRedirect(ur.HTTPRedirectHandler):
-        def redirect_request(self, *args, **kwargs):
-            return None
-    opener = ur.build_opener(ur.ProxyHandler({}), NoRedirect(), ur.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-    def call(route, payload=None):
-        req = ur.Request(base + route, data=None if payload is None else json.dumps(payload).encode(), headers={"Content-Type":"application/json", "X-Requested-With":"XMLHttpRequest"})
-        with opener.open(req, timeout=12) as r:
-            result = json.loads(r.read(8388609))
-        if not result.get("success"):
-            raise ApiError("3x-ui rejected the request: " + str(result.get("msg", "unknown error"))[:300], 400)
-        return result.get("obj")
-    try:
-        call("/login", {"username":cfg["username"], "password":cfg["password"]})
-        return call("/panel/api" + rel, data if method == "POST" else None)
-    except ApiError:
-        raise
-    except Exception:
-        raise ApiError("Cannot reach or authenticate to local 3x-ui", 502)
 
 
 class Server(ThreadingHTTPServer):
@@ -2397,6 +2356,17 @@ def cli(argv):
     cmd = argv[1] if len(argv) > 1 else "serve"
     if cmd == "serve":
         return serve()
+    if cmd == "apply-ports":
+        apply_ports()
+        return 0
+    if cmd == "set-ports":        # set-ports <ws> <wss> <udpgw>   (use "" or 0 to turn one off)
+        vals = [("" if v in ("0", "off") else v) for v in (list(argv[2:5]) + ["", "", ""])[:3]]
+        try:
+            apply_ports(validate_ports(dict(zip(("ws", "wss", "udpgw"), vals))))
+        except ApiError as e:
+            print("error=" + str(e))
+            return 1
+        return 0
     conf = load_conf()
     if cmd == "init":
         password = None
@@ -2457,7 +2427,7 @@ cat > /usr/local/share/ssh-manager/index.html << 'PANEL_HTML_EOF'
 <body>
 <div id="app"></div>
 <div id="toasts" aria-live="polite"></div>
-<noscript><p style="padding:24px;font-family:sans-serif">VPN Manager needs JavaScript.</p></noscript>
+<noscript><p style="padding:24px;font-family:sans-serif">SSH Manager needs JavaScript.</p></noscript>
 <script src="static/app.js"></script>
 </body>
 </html>
@@ -2763,15 +2733,22 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent
   .copy-list .row { grid-template-columns: 1fr; gap: 4px; }
   .svc { grid-template-columns: 1fr; }
 }
-.protocol-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
-.protocol-card { display:flex; align-items:center; gap:14px; color:var(--text); text-decoration:none; }
-.protocol-card:hover, .protocol-card:focus-visible { border-color:var(--accent); }
-.protocol-icon { display:grid; place-items:center; width:44px; height:44px; flex:none; background:var(--surface-2); border-radius:12px; }
-.protocol-icon svg { width:24px; height:24px; }
-.protocol-copy { flex:1; min-width:0; }
-.protocol-copy strong { display:block; margin-bottom:5px; }
-.protocol-status { display:block; margin-top:8px; color:var(--muted); font-size:12px; }
-@media(max-width:720px) { .protocol-grid { grid-template-columns:1fr; } }
+.section-title { margin: 26px 0 12px; font-size: 18px; font-weight: 700; }
+.proto-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+.proto { display: flex; align-items: center; gap: 16px; padding: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); color: var(--text); text-decoration: none; box-shadow: var(--shadow); }
+.proto:hover { border-color: var(--accent); }
+.proto .pico { width: 46px; height: 46px; border-radius: 12px; display: grid; place-items: center; background: var(--surface-2); flex: none; }
+.proto .pico svg { width: 24px; height: 24px; }
+.proto .ptxt { flex: 1; min-width: 0; }
+.proto h3 { margin: 0 0 4px; font-size: 16px; }
+.proto .psub, .proto .pstat { font-size: 13px; color: var(--muted); }
+.proto .pstat { margin-top: 6px; }
+.proto .pstat.on { color: var(--good); }
+.tabbar { display: flex; gap: 8px; margin-bottom: 16px; }
+.port-row { display: grid; grid-template-columns: 1fr 160px; gap: 16px; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--border); }
+.port-label { display: flex; gap: 10px; align-items: flex-start; }
+.port-name { font-weight: 600; }
+@media (max-width: 800px) { .proto-grid { grid-template-columns: 1fr; } .port-row { grid-template-columns: 1fr; } }
 PANEL_CSS_EOF
 cat > /usr/local/share/ssh-manager/app.js << 'PANEL_JS_EOF'
 (() => {
@@ -3072,17 +3049,17 @@ function showLogin(message) {
     h('div', { class: 'login-wrap' }, h('div', { class: 'login-card' },
       h('div', { class: 'brand' }, h('div', { class: 'logo' }, icon('logo')),
         h('div', null, h('h1', { text: 'VPN Manager' }), h('div', { class: 'brand-sub' }, 'by ', h('b', { text: 'Coldplay' })))),
-      h('p', { class: 'lead', text: 'Sign in to manage your VPN server' }), form)));
+      h('p', { class: 'lead', text: 'Sign in to manage your SSH tunnel users' }), form)));
   user.focus();
 }
 
 const PAGES = {
   dashboard: { title: 'Dashboard', icon: 'dashboard', render: pageDashboard },
-  users: { title: 'SSH Manager', icon: 'users', render: pageUsers },
-  xray: { title: 'Xray Manager', icon: 'activity', render: pageXray },
-  openvpn: { title: 'OpenVPN Manager', icon: 'server', render: pageProtocol },
-  wireguard: { title: 'WireGuard Manager', icon: 'key', render: pageProtocol },
-  slowdns: { title: 'SlowDNS Manager', icon: 'activity', render: pageProtocol },
+  ssh: { title: 'SSH Manager', icon: 'users', render: pageSsh },
+  xray: { title: 'Xray Manager', icon: 'activity', render: (r) => pagePlanned(r, 'xray') },
+  openvpn: { title: 'OpenVPN Manager', icon: 'server', render: (r) => pagePlanned(r, 'openvpn') },
+  wireguard: { title: 'WireGuard Manager', icon: 'key', render: (r) => pagePlanned(r, 'wireguard') },
+  slowdns: { title: 'SlowDNS Manager', icon: 'activity', render: (r) => pagePlanned(r, 'slowdns') },
   backup: { title: 'Backup & Restore', icon: 'backup', render: pageBackup },
   settings: { title: 'Settings', icon: 'settings', render: pageSettings },
 };
@@ -3131,7 +3108,8 @@ function renderShell() {
 
 function route() {
   stopTimers();
-  const key = (location.hash.replace(/^#\/?/, '') || 'dashboard');
+  let key = (location.hash.replace(/^#\/?/, '') || 'dashboard');
+  if (key === 'users') key = 'ssh';
   const page = PAGES[key] || PAGES.dashboard;
   const pageKey = PAGES[key] ? key : 'dashboard';
   state.page = pageKey;
@@ -3153,82 +3131,6 @@ async function boot() {
   route();
 }
 
-/* ------------------------------------------------------------------ protocol navigation */
-const PROTOCOLS = [
-  { key: 'users', name: 'SSH', detail: 'Accounts · WS · WSS · TLS', color: '#22c55e', features: [] },
-  { key: 'xray', name: 'Xray', detail: 'VLESS · VMess · Trojan · Shadowsocks', color: '#38bdf8', features: ['Client credentials', 'Transport and TLS settings', 'Client URI export'] },
-  { key: 'openvpn', name: 'OpenVPN', detail: 'TCP · UDP · certificates', color: '#f59e0b', features: ['Client certificates', 'TCP / UDP listeners', '.ovpn export'] },
-  { key: 'wireguard', name: 'WireGuard', detail: 'Direct UDP · peers · keys', color: '#ef4444', features: ['Peer management', 'Tunnel IP allocation', '.conf export', 'Handshake and traffic statistics'] },
-  { key: 'slowdns', name: 'SlowDNS', detail: 'DNS tunnel · SSH / Xray backend', color: '#a78bfa', features: ['Tunnel domain', 'Nameserver and public key', 'Backend configuration'] },
-];
-function protocolCards() {
-  return h('section', { class: 'section-gap' },
-    h('h3', { text: 'Protocol management' }),
-    h('div', { class: 'protocol-grid' }, PROTOCOLS.map(p =>
-      h('a', { class: 'card protocol-card', href: '#/' + p.key },
-        h('span', { class: 'protocol-icon', style: 'color:' + p.color }, icon(PAGES[p.key].icon)),
-        h('div', { class: 'protocol-copy' }, h('strong', { text: p.name + ' Manager' }), h('div', { class: 'hint', text: p.detail }),
-          h('span', { class: 'protocol-status', text: p.key === 'users' ? 'Management available' : p.key === 'xray' ? 'Requires local 3x-ui' : 'Planned · not integrated' })),
-        h('span', { 'aria-hidden': 'true', text: '›' })))));
-}
-
-async function pageXray(root) {
-  const out = h('div', {class:'card'});
-  const status = h('p', {class:'hint'});
-  const button = (label, fn) => h('button', {class:'btn', onclick:async()=>{try{await fn();}catch(e){status.textContent=e.message;}}},label);
-  const post = (path, body={}) => api('/xray'+path,{method:'POST',body});
-  const edit = async (label, path, value) => {
-    const dialog=h('dialog',{class:'card',style:'width:min(720px,95vw);max-height:85vh;overflow:auto;color:inherit;background:var(--card,#172033)'});
-    const form=h('form',{}); const controls={};
-    const add=(name,key,val,options)=>{let el;if(options){el=h('select',{class:'input'},options.map(x=>h('option',{value:x,text:x})));el.value=val;}else if(typeof val==='boolean'){el=h('input',{type:'checkbox',checked:val});}else{el=h('input',{class:'input',type:typeof val==='number'?'number':'text',value:val??''});}controls[key]=el;form.append(field(name,el));return el;};
-    const get=k=>controls[k].type==='checkbox'?controls[k].checked:controls[k].type==='number'?Number(controls[k].value):controls[k].value;
-    const inbound=path.includes('/inbounds/add')&&!path.includes('Client')||path.includes('/inbounds/update/');
-    let settings=JSON.parse(value.settings||'{}'), stream=JSON.parse(value.streamSettings||'{}');
-    if(inbound){
-      add('Enabled','enable',value.enable??true);add('Remark','remark',value.remark||'');add('Protocol','protocol',value.protocol,['vless','vmess','trojan','shadowsocks']);add('Listen IP','listen',value.listen||'');add('Port','port',value.port);add('Traffic quota (GB, 0 unlimited)','total',(value.total||0)/1073741824);add('Traffic reset','trafficReset',value.trafficReset||'never',['never','hourly','daily','weekly','monthly']);add('Expiry (YYYY-MM-DD, blank unlimited)','expiry',value.expiryTime>0?new Date(value.expiryTime).toISOString().slice(0,10):'');
-      add('Transmission','network',stream.network||'tcp',['tcp','raw','kcp','ws','grpc','httpupgrade','xhttp']);add('Security','security',stream.security||'none',['none','reality','tls']);
-      const net=stream[(stream.network||'tcp')+'Settings']||{};const tls=stream.tlsSettings||{};const reality=stream.realitySettings||{};
-      add('Host','host',net.host||'');add('Path','path',net.path||'/');add('gRPC service name','serviceName',net.serviceName||'');add('XHTTP mode','mode',net.mode||'auto',['auto','packet-up','stream-up','stream-one']);add('SNI','sni',tls.serverName||'');add('ALPN (comma separated)','alpn',(tls.alpn||[]).join(','));add('Minimum TLS version','minVersion',tls.minVersion||'1.2',['1.0','1.1','1.2','1.3']);add('Maximum TLS version','maxVersion',tls.maxVersion||'1.3',['1.2','1.3']);add('Certificate file','certificateFile',tls.certificates?.[0]?.certificateFile||'');add('Key file','keyFile',tls.certificates?.[0]?.keyFile||'');add('Reality destination','dest',reality.dest||reality.target||'');add('Reality server names','serverNames',(reality.serverNames||[]).join(','));add('Reality private key','privateKey',reality.privateKey||'');add('Reality short IDs','shortIds',(reality.shortIds||[]).join(','));
-    }else{const c=settings.clients[0];add('Enabled','enable',c.enable??true);add('Client email / name','email',c.email||'');add('UUID','id',c.id||'');add('Password','password',c.password||'');add('Quota (GB)','totalGB',(c.totalGB||0)/1073741824);add('IP limit','limitIp',c.limitIp||0);add('Expiry (YYYY-MM-DD)','expiry',c.expiryTime>0?new Date(c.expiryTime).toISOString().slice(0,10):'');}
-    const advanced=h('textarea',{class:'input',rows:10,value:JSON.stringify(value,null,2)});const raw=h('input',{type:'checkbox'});form.append(h('details',{},h('summary',{text:'Advanced JSON (optional)'}),field('Use JSON instead of form',raw),advanced));
-    const error=h('p',{class:'hint'});form.append(error,h('button',{class:'btn',type:'button',onclick:()=>dialog.close()},'Cancel'),h('button',{class:'btn btn-primary',type:'submit'},'Save'));
-    form.addEventListener('submit',async e=>{e.preventDefault();try{let v={...value};if(raw.checked)v=JSON.parse(advanced.value);else if(inbound){for(const k of ['enable','remark','protocol','listen','port','trafficReset'])v[k]=get(k);v.total=Math.round(get('total')*1073741824);v.expiryTime=get('expiry')?Date.parse(get('expiry')):0;stream.network=get('network');stream.security=get('security');const key=stream.network+'Settings';const n=stream[key]||{};if(['ws','httpupgrade','xhttp'].includes(stream.network)){n.host=get('host');n.path=get('path');}if(stream.network==='grpc')n.serviceName=get('serviceName');if(stream.network==='xhttp')n.mode=get('mode');stream[key]=n;if(stream.security==='tls'){stream.tlsSettings={...stream.tlsSettings,serverName:get('sni'),alpn:get('alpn').split(',').filter(Boolean),minVersion:get('minVersion'),maxVersion:get('maxVersion'),certificates:[{certificateFile:get('certificateFile'),keyFile:get('keyFile')}]};}if(stream.security==='reality'){stream.realitySettings={...stream.realitySettings,dest:get('dest'),serverNames:get('serverNames').split(',').filter(Boolean),privateKey:get('privateKey'),shortIds:get('shortIds').split(',').filter(Boolean)};}v.streamSettings=JSON.stringify(stream);}else{const c=settings.clients[0];for(const k of ['enable','email','id','password','limitIp'])c[k]=get(k);c.totalGB=Math.round(get('totalGB')*1073741824);c.expiryTime=get('expiry')?Date.parse(get('expiry')):0;v.settings=JSON.stringify(settings);}await post(path,v);dialog.close();await refresh();}catch(e){error.textContent=e.message;}});
-    dialog.append(h('h2',{text:label}),form);document.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove());dialog.showModal();
-  };
-  const refresh = async()=>{
-    const r=await api('/xray/inbounds/list');
-    const rows=r.data||[];
-    out.replaceChildren(...rows.map(i=>{
-      const clients=JSON.parse(i.settings||'{}').clients||[]; const stats=i.clientStats||[];
-      return h('section',{class:'card section-gap'},h('h3',{text:i.remark+' · '+i.protocol+' : '+i.port}),
-        h('p',{text:'Upload '+fmtBytes(i.up||0)+' / Download '+fmtBytes(i.down||0)}),
-        button('Edit inbound',()=>edit('Inbound','/inbounds/update/'+i.id,i)),
-        button('Delete inbound',async()=>{if(confirm('Delete inbound and all clients?')){await post('/inbounds/del/'+i.id);await refresh();}}),
-        button('Add client',()=>edit('Client settings','/inbounds/addClient',{id:i.id,settings:JSON.stringify({clients:[{email:'',id:crypto.randomUUID(),password:genPassword(24),enable:true,totalGB:0,expiryTime:0,limitIp:0}]})})),
-        ...clients.map(c=>h('div',{class:'kv-row'},h('span',{text:c.email+' · '+(c.enable?'Enabled':'Disabled')+' · '+fmtBytes((stats.find(t=>t.email===c.email)?.up||0)+(stats.find(t=>t.email===c.email)?.down||0))+' / '+(c.totalGB?fmtBytes(c.totalGB):'Unlimited')+' · '+(c.expiryTime>0?new Date(c.expiryTime).toLocaleDateString():'No expiry')}),
-          button('Edit',()=>edit('Client settings','/inbounds/updateClient/'+encodeURIComponent(i.protocol==='trojan'?c.password:i.protocol==='shadowsocks'?c.email:c.id),{id:i.id,settings:JSON.stringify({clients:[c]})})),
-          button('Delete',async()=>{if(confirm('Delete client?')){await post('/inbounds/'+i.id+'/delClientByEmail/'+encodeURIComponent(c.email));await refresh();}}),
-          button('Copy settings',()=>copyText(JSON.stringify({protocol:i.protocol,port:i.port,client:c,streamSettings:JSON.parse(i.streamSettings||'{}')},null,2))))));
-    }));
-    status.textContent=rows.length+' inbounds';
-  };
-  root.replaceChildren(h('section',{class:'card'},h('h2',{text:'Xray Manager'}),h('p',{text:'3x-ui v2.9.3 · graphical configuration'}),status,
-    button('Refresh',refresh),button('Server status',async()=>{const r=await api('/xray/server/status');status.textContent=JSON.stringify(r.data);}),
-    button('Restart Xray',async()=>{if(confirm('Restart Xray?'))await post('/server/restartXrayService');}),
-    button('Add inbound',()=>edit('Inbound','/inbounds/add',{remark:'New inbound',enable:true,port:8443,listen:'',protocol:'vless',settings:JSON.stringify({clients:[],decryption:'none'}),streamSettings:JSON.stringify({network:'tcp',security:'none'}),sniffing:JSON.stringify({enabled:false,destOverride:[]}),expiryTime:0,total:0}))),out);
-  try{await refresh();}catch(e){status.textContent=e.message;}
-}
-
-function pageProtocol(root, key) {
-  const p = PROTOCOLS.find(item => item.key === key);
-  root.replaceChildren(h('section', { class: 'card' },
-    cardTitle(PAGES[key].icon, p.name + ' Manager'),
-    h('h2', { text: 'Integration pending' }),
-    h('p', { text: 'This screen is reserved for the next development phase. No installation, service detection or account management is implemented for this protocol yet.' }),
-    h('ul', null, p.features.map(f => h('li', { text: f }))),
-    h('a', { class: 'btn', href: '#/dashboard', text: 'Back to dashboard' })));
-}
-
 /* ------------------------------------------------------------------ dashboard */
 
 async function pageDashboard(root) {
@@ -3245,6 +3147,7 @@ async function pageDashboard(root) {
 
   root.replaceChildren(
     h('div', { class: 'cards c4' }, g.cpu.root, g.mem.root, g.swap.root, g.disk.root),
+    h('h3', { class: 'section-title', text: 'Protocol management' }),
     protocolCards(),
     h('div', { class: 'cards c2 section-gap' },
       h('div', { class: 'card' }, cardTitle('activity', 'Network'),
@@ -3283,6 +3186,98 @@ async function pageDashboard(root) {
   state.timers.push(setInterval(() => tick().catch(() => {}), 3000));
 }
 
+
+/* ------------------------------------------------------------------ protocols */
+
+const PROTOCOLS = [
+  ['ssh', 'SSH Manager', 'Accounts · WS · WSS · TLS', 'Management available', 'users', true],
+  ['xray', 'Xray Manager', 'VLESS · VMess · Trojan · Shadowsocks', 'Planned · not integrated', 'activity', false],
+  ['openvpn', 'OpenVPN Manager', 'TCP · UDP · certificates', 'Planned · not integrated', 'server', false],
+  ['wireguard', 'WireGuard Manager', 'Direct UDP · WS · WSS · SSH', 'Planned · not integrated', 'key', false],
+  ['slowdns', 'SlowDNS Manager', 'DNS tunnel', 'Planned · not integrated', 'activity', false],
+];
+
+function protocolCards() {
+  return h('div', { class: 'proto-grid' }, PROTOCOLS.map(([key, title, sub, status, ic, on]) =>
+    h('a', { class: 'proto', href: '#/' + key },
+      h('div', { class: 'pico' }, icon(ic)),
+      h('div', { class: 'ptxt' }, h('h3', { text: title }), h('div', { class: 'psub', text: sub }),
+        h('div', { class: 'pstat' + (on ? ' on' : ''), text: status })))));
+}
+
+function pagePlanned(root, key) {
+  const p = PROTOCOLS.find((x) => x[0] === key);
+  root.replaceChildren(h('div', { class: 'card' }, cardTitle(p[4], p[1]),
+    h('p', { class: 'hint', text: p[2] }),
+    h('p', { text: 'Planned · not integrated yet. This page will install and manage this protocol: ports, accounts and status.' })));
+}
+
+/* ------------------------------------------------------------------ SSH manager (accounts + ports) */
+
+async function pageSsh(root) {
+  let tab = state.sshTab || 'accounts';
+  const body = h('div');
+  const tabs = [['accounts', 'Accounts'], ['ports', 'Ports']];
+  const show = () => {
+    stopTimers();
+    body.replaceChildren(h('div', { class: 'center-load' }, h('span', { class: 'spinner' })));
+    Promise.resolve(tab === 'ports' ? pagePorts(body) : pageUsers(body)).catch((e) => {
+      if (e.message !== 'Session ended') toast(e.message, 'bad');
+    });
+  };
+  const chips = tabs.map(([k, label]) => {
+    const c = h('button', { class: 'chip' + (k === tab ? ' active' : ''), type: 'button', text: label });
+    c.addEventListener('click', () => {
+      tab = k; state.sshTab = k;
+      chips.forEach((x, i) => x.classList.toggle('active', tabs[i][0] === k));
+      show();
+    });
+    return c;
+  });
+  root.replaceChildren(h('div', { class: 'tabbar' }, ...chips), body);
+  show();
+}
+
+async function pagePorts(root) {
+  const d = await api('/ports');
+  const rows = [
+    ['ws', 'WebSocket (HTTP)', 'Public port for the plain WebSocket / payload connection.', false],
+    ['wss', 'WebSocket (TLS)', d.cert ? 'Public port for WebSocket over TLS (stunnel).' : 'Needs a TLS certificate. Re-run the installer to create one.', !d.cert],
+    ['udpgw', 'UDPGW (localhost only)', d.udpgw_installed ? 'UDP gateway, reached through the SSH tunnel only.' : 'udpgw is not installed on this server.', !d.udpgw_installed],
+  ];
+  const inputs = {};
+  const list = h('div', null, ...rows.map(([k, label, hint, off]) => {
+    const input = h('input', { class: 'input', type: 'number', min: '1', max: '65535', placeholder: 'Off', inputmode: 'numeric', 'aria-label': label });
+    input.value = d.ports[k] || '';
+    input.disabled = off;
+    inputs[k] = input;
+    return h('div', { class: 'port-row' },
+      h('div', { class: 'port-label' }, h('span', { class: 'dot ' + (d.active[k] ? 'good' : '') }),
+        h('div', null, h('div', { class: 'port-name', text: label }), h('div', { class: 'hint', text: hint }))),
+      input);
+  }));
+  const save = h('button', { class: 'btn btn-primary', type: 'button' }, 'Apply ports');
+  save.addEventListener('click', async () => {
+    save.disabled = true;
+    try {
+      const body = {};
+      Object.keys(inputs).forEach((k) => { body[k] = inputs[k].value.trim(); });
+      await api('/ports', { method: 'POST', body });
+      INFO = null;
+      toast('Ports applied', 'good');
+      await pagePorts(root);
+    } catch (e) {
+      toast(e.message, 'bad');
+      save.disabled = false;
+    }
+  });
+  root.replaceChildren(h('div', { class: 'card' }, cardTitle('server', 'Ports'),
+    h('p', { class: 'hint', text: 'Nothing is opened until you choose a port. Leave a field empty to turn that service off.' }),
+    list,
+    h('div', { class: 'hint', style: 'margin:12px 0', text: `Not editable here: OpenSSH ${d.ssh_port}, this panel ${d.panel_port}. If WebSocket is off but WebSocket (TLS) is on, the proxy listens on 127.0.0.1:${d.internal} for the TLS front only. Applying restarts the changed services, so connected users reconnect.` }),
+    save));
+}
+
 /* ------------------------------------------------------------------ users */
 
 async function getInfo() {
@@ -3293,7 +3288,9 @@ async function getInfo() {
 function connectionRows(info, user, password) {
   const host = info.host || '';
   return [
-    ['Host', host], ['WS port', String(info.ws_port)], ['WSS (TLS) port', String(info.wss_port)],
+    ['Host', host],
+    info.ws_port ? ['WS port', String(info.ws_port)] : null,
+    info.wss_port ? ['WSS (TLS) port', String(info.wss_port)] : null,
     info.udpgw ? ['UDPGW', `127.0.0.1:${info.udpgw}`] : null,
     ['Username', user.username], ['Password', password],
     ['Expires', user.expires], ['Max connections', String(user.max_connections)],
@@ -3610,14 +3607,6 @@ async function pageBackup(root) {
 
 async function pageSettings(root) {
   const info = await getInfo();
-  const tunnel = await api('/tunnel-settings');
-  const ws = h('input',{class:'input',type:'number',value:tunnel.ws_port,min:1,max:65535});
-  const tls = h('input',{class:'input',type:'number',value:tunnel.wss_port,min:1,max:65535});
-  const we = h('input',{type:'checkbox',checked:tunnel.ws_enabled});
-  const te = h('input',{type:'checkbox',checked:tunnel.wss_enabled});
-  const msg = h('p',{class:'hint'});
-  const apply = h('button',{class:'btn btn-primary',onclick:async()=>{apply.disabled=true;try{await api('/tunnel-settings',{method:'POST',body:{ws_port:Number(ws.value),wss_port:Number(tls.value),ws_enabled:we.checked,wss_enabled:te.checked}});await pageSettings(root);}catch(e){msg.textContent=e.message;}finally{apply.disabled=false;}}},'Save & Apply');
-  const tunnelCard = h('div',{class:'card'},h('h2',{text:'SSH tunnel settings'}),field('Non-TLS enabled',we),field('Non-TLS port',ws),field('TLS enabled',te),field('TLS port',tls),msg,apply);
   const err = h('div', { class: 'form-error' });
   const cur = h('input', { class: 'input', type: 'password', autocomplete: 'current-password' });
   const login = h('input', { class: 'input', autocomplete: 'username', value: ME.login });
@@ -3637,14 +3626,14 @@ async function pageSettings(root) {
   const rows = kvList([['version', 'Panel version'], ['port', 'Panel port'], ['host', 'Server host'], ['ws', 'WebSocket port'],
     ['wss', 'WebSocket TLS port'], ['udp', 'UDP gateway'], ['track', 'Bandwidth tracking']]);
   rows.set('version', info.version); rows.set('port', String(info.panel_port)); rows.set('host', info.host || '-');
-  rows.set('ws', String(info.ws_port)); rows.set('wss', String(info.wss_port)); rows.set('udp', info.udpgw ? `127.0.0.1:${info.udpgw}` : 'not installed');
+  rows.set('ws', info.ws_port || 'off'); rows.set('wss', info.wss_port || 'off'); rows.set('udp', info.udpgw ? `127.0.0.1:${info.udpgw}` : 'not installed');
   rows.set('track', info.tracking === false ? 'unavailable' : 'active');
   root.replaceChildren(h('div', { class: 'cards c2' },
     h('div', { class: 'card' }, cardTitle('key', 'Panel login'),
       field('Current password', cur), field('Login name', login),
       h('div', { class: 'grid-2' }, field('New password', np, 'At least 8 characters. Leave empty to keep it.'), field('Repeat new password', np2)),
       err, save),
-    h('div', { class: 'card' }, cardTitle('server', 'About'), rows.root), tunnelCard));
+    h('div', { class: 'card' }, cardTitle('server', 'About'), rows.root)));
 }
 
 /* ------------------------------------------------------------------ start */
@@ -3715,8 +3704,8 @@ CYAN='\033[1;36m'; WHITE='\033[1;37m'; NC='\033[0m'
 DB=/etc/sshws/users.db
 LIMITS=/etc/security/limits.d/sshws.conf
 BANNER=/etc/sshws/banner
-WS_PORT=$(cat /etc/sshws/ws_port 2>/dev/null || echo 80)
-WSS_PORT=$(cat /etc/sshws/wss_port 2>/dev/null || echo 443)
+WS_PORT=$(cat /etc/sshws/ws_port 2>/dev/null || echo off)
+WSS_PORT=$(cat /etc/sshws/wss_port 2>/dev/null || echo off)
 DOMAIN=$(cat /etc/sshws/domain 2>/dev/null)
 UDPGW=$(cat /etc/sshws/udpgw_port 2>/dev/null)
 
@@ -4154,8 +4143,8 @@ service_status() {
     echo
     read -r -p " Restart ws-proxy, ws-tls and udpgw now? [y/N]: " c
     if [[ $c =~ ^[Yy]$ ]]; then
-        systemctl try-restart ws-proxy && echo -e " ${GREEN}ws-proxy restarted.${NC}"
-        systemctl try-restart ws-tls && echo -e " ${GREEN}ws-tls restarted.${NC}"
+        systemctl restart ws-proxy && echo -e " ${GREEN}ws-proxy restarted.${NC}"
+        systemctl restart ws-tls && echo -e " ${GREEN}ws-tls restarted.${NC}"
         systemctl restart udpgw 2>/dev/null && echo -e " ${GREEN}udpgw restarted.${NC}"
         systemctl restart ws-connlimit 2>/dev/null && echo -e " ${GREEN}ws-connlimit restarted.${NC}"
         systemctl restart ws-panel 2>/dev/null && echo -e " ${GREEN}ws-panel restarted.${NC}"
@@ -4210,111 +4199,8 @@ elif [[ $(readlink /usr/local/bin/menu) == /usr/local/bin/wsmenu ]]; then
     MENU_CMD=menu
 fi
 
-# ---------- automatic Xray installation / reuse ----------
-verify_xray_api() {
-    python3 - "$1" <<'XRAYTEST'
-import json,sys,time,urllib.request,http.cookiejar
-with open(sys.argv[1]) as f: c=json.load(f)
-base='http://127.0.0.1:'+str(c['port'])+'/'+c['path']
-for attempt in range(20):
-    try:
-        op=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-        req=urllib.request.Request(base+'/login',data=json.dumps({'username':c['username'],'password':c['password']}).encode(),headers={'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'})
-        assert json.load(op.open(req,timeout=3))['success']
-        assert json.load(op.open(base+'/panel/api/inbounds/list',timeout=3))['success']
-        break
-    except Exception:
-        time.sleep(2)
-else: sys.exit('Local Xray API verification failed')
-XRAYTEST
-}
-install_local_xray() (
-    set -euo pipefail
-    umask 077
-    if [[ -x /usr/local/x-ui/x-ui && -f /etc/x-ui/x-ui.db && -s /etc/sshws/xray-api.json ]]; then
-        systemctl enable --now x-ui
-        if verify_xray_api /etc/sshws/xray-api.json; then
-            echo 'Existing Xray installation verified and retained.'
-            exit 0
-        fi
-        echo 'Existing Xray API needs repair; preserving database.' >&2
-    fi
-    if [[ -e /usr/local/x-ui || -e /etc/x-ui || -e /etc/sshws/xray-api.json || -e /etc/default/x-ui ]] || systemctl cat x-ui.service >/dev/null 2>&1; then
-        backup=$(mktemp -d /root/xray-backup.XXXXXXXX)
-        systemctl stop x-ui 2>/dev/null || true
-        for item in /usr/local/x-ui /etc/x-ui /etc/sshws/xray-api.json /etc/default/x-ui /etc/systemd/system/x-ui.service; do
-            if [[ -e $item ]]; then cp -a --parents "$item" "$backup"; fi
-        done
-        echo "Existing Xray files backed up to $backup"
-    fi
-    case $(uname -m) in x86_64) arch=amd64;; aarch64) arch=arm64;; *) echo 'Automatic Xray installation supports amd64 and arm64 only'; exit 1;; esac
-    work=$(mktemp -d)
-    trap 'rm -rf "$work"' EXIT
-    curl -fL --retry 3 "https://github.com/MHSanaei/3x-ui/releases/download/v2.9.3/x-ui-linux-$arch.tar.gz" -o "$work/xray.tar.gz"
-    tar -xzf "$work/xray.tar.gz" -C "$work"
-    test -f "$work/x-ui/x-ui"
-    test -f "$work/x-ui/bin/xray-linux-$arch"
-    chmod +x "$work/x-ui/x-ui" "$work/x-ui/bin/xray-linux-$arch"
-    if [[ -e /usr/local/x-ui ]]; then mv /usr/local/x-ui "$backup/previous-binaries"; fi
-    mv "$work/x-ui" /usr/local/x-ui
-    mkdir -p /etc/x-ui /var/log/x-ui
-    port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-    pass=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
-    path=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
-    cd /usr/local/x-ui
-    export XUI_DB_FOLDER=/etc/x-ui
-    ./x-ui setting -port "$port" -username manager -password "$pass" -webBasePath "/$path/" -listenIP 127.0.0.1
-    python3 - "$port" "$path" <<'XRAYDB'
-import sqlite3,sys
-with sqlite3.connect('/etc/x-ui/x-ui.db') as db:
-    for key,value in [('subEnable','false'),('subListen','127.0.0.1'),('webCertFile',''),('webKeyFile','')]:
-        db.execute('DELETE FROM settings WHERE key=?',(key,))
-        db.execute('INSERT INTO settings (key,value) VALUES (?,?)',(key,value))
-    for key,value in [('webListen','127.0.0.1'),('webPort',sys.argv[1]),('webBasePath','/'+sys.argv[2]+'/')]:
-        assert db.execute('SELECT value FROM settings WHERE key=?',(key,)).fetchone()==(value,), 'Unexpected setting: '+key
-XRAYDB
-    cat > /etc/systemd/system/x-ui.service <<'XRAYUNIT'
-[Unit]
-Description=x-ui Service
-After=network.target
-Wants=network.target
-
-[Service]
-EnvironmentFile=-/etc/default/x-ui
-Environment="XRAY_VMESS_AEAD_FORCED=false"
-Type=simple
-WorkingDirectory=/usr/local/x-ui/
-ExecStart=/usr/local/x-ui/x-ui
-ExecReload=kill -USR1 $MAINPID
-Restart=on-failure
-RestartSec=5s
-
-[Install]
-WantedBy=multi-user.target
-XRAYUNIT
-    chmod 644 /etc/systemd/system/x-ui.service
-    systemctl daemon-reload
-    systemctl enable --now x-ui
-    printf '{"port":%s,"path":"%s","username":"manager","password":"%s"}\n' "$port" "$path" "$pass" > "$work/api.json"
-    verify_xray_api "$work/api.json"
-    install -m 600 "$work/api.json" /etc/sshws/xray-api.json
-    echo 'Xray installed and local API verified.'
-)
-if [[ $PANEL_OK != 1 ]]; then
-    echo 'Installation incomplete: web panel setup failed.' >&2
-    exit 1
-fi
-echo 'Installing or verifying Xray v2.9.3...'
-install_local_xray
-xray_rc=$?
-if [[ $xray_rc != 0 ]]; then
-    echo 'Installation incomplete: Xray setup failed. Inspect journalctl -u x-ui.' >&2
-    exit "$xray_rc"
-fi
-if ! systemctl is-active --quiet ws-panel || ! systemctl is-active --quiet udpgw || ! systemctl is-active --quiet x-ui; then
-    echo 'Installation incomplete: a required service failed. Check ws-panel, udpgw and x-ui.' >&2
-    exit 1
-fi
+# apply the ports chosen earlier (none on a fresh install)
+SSH_PORT=$SSH_PORT python3 /usr/local/bin/ssh-manager-panel.py apply-ports >/dev/null 2>&1 || true
 
 # ---------- done ----------
 sleep 1
@@ -4322,10 +4208,37 @@ echo
 echo -e "${GREEN}==============================================${NC}"
 echo -e "${GREEN}  Installation complete${NC}"
 echo -e "${GREEN}==============================================${NC}"
-echo -e " SSH WebSocket : ${GREEN}Installed${NC}"
-echo -e " SSH TLS       : ${GREEN}Installed${NC}"
-echo -e " Xray          : ${GREEN}Installed${NC}"
-echo -e " UDPGW         : ${GREEN}Installed${NC}"
+if [[ -z $WS_PORT ]]; then
+    echo -e " WebSocket     : ${YELLOW}not enabled${NC} (choose a port in the panel: SSH Manager > Ports)"
+elif systemctl is-active --quiet ws-proxy; then
+    echo -e " WebSocket     : ${WHITE}port ${WS_PORT}${NC}"
+else
+    echo -e " WebSocket     : ${RED}not running (check: systemctl status ws-proxy)${NC}"
+fi
+if [[ -z $WSS_PORT ]]; then
+    echo -e " WebSocket TLS : ${YELLOW}not enabled${NC} (choose a port in the panel)"
+elif systemctl is-active --quiet ws-tls; then
+    echo -e " WebSocket TLS : ${WHITE}port ${WSS_PORT}${NC}"
+else
+    echo -e " WebSocket TLS : ${RED}not running (check: systemctl status ws-tls)${NC}"
+fi
+[[ -n $DOMAIN ]] && echo -e " Domain        : ${WHITE}${DOMAIN}${NC}"
+echo -e " Certificate   : ${WHITE}${CERT_TYPE}${NC}"
+if [[ -z $UDPGW_PORT ]]; then
+    echo -e " UDPGW         : ${YELLOW}not enabled${NC} (choose a port in the panel)"
+elif systemctl is-active --quiet udpgw; then
+    echo -e " UDPGW         : ${WHITE}127.0.0.1:${UDPGW_PORT}${NC} (reach it through the SSH tunnel)"
+else
+    echo -e " UDPGW         : ${RED}not running${NC}"
+fi
+echo -e " TCP control   : ${WHITE}${BBR_STATE:-unknown}${NC}"
+echo -e " Conn. limits  : ${WHITE}enforced per user${NC}"
+if /usr/local/bin/torrent-block status >/dev/null 2>&1; then
+    echo -e " Torrent block : ${WHITE}active${NC}"
+else
+    echo -e " Torrent block : ${RED}not active${NC} (run: torrent-block apply)"
+fi
+echo -e " Speed limits  : ${WHITE}per user (menu option 10)${NC}"
 if [[ $PANEL_OK == 1 ]]; then
     PANEL_HOST=${DOMAIN:-$(curl -s -m 5 ifconfig.me 2>/dev/null)}
     [[ -z $PANEL_HOST ]] && PANEL_HOST=$(hostname -I | awk '{print $1}')
@@ -4350,5 +4263,3 @@ fi
 echo -e " Type ${WHITE}${MENU_CMD}${NC} to open the user manager"
 echo -e "${RED}                         Script by Coldplay${NC}"
 echo
-
-
