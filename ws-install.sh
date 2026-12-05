@@ -889,7 +889,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 SSHWS_DIR = os.environ.get("SSHWS_DIR", "/etc/sshws")
 CONF_FILE = os.path.join(SSHWS_DIR, "panel.json")
@@ -1627,6 +1627,7 @@ class Stats(threading.Thread):
                   ("ssh", "OpenSSH server", ["ssh", "sshd"]),
                   ("udpgw", "UDP gateway", ["udpgw"]),
                   ("ws-connlimit", "Connection limits", ["ws-connlimit"]),
+                  ("x-ui", "Xray (3x-ui)", ["x-ui"]),
                   ("torrent-block", "Torrent blocking", ["torrent-block"])]
         out = []
         for key, label, units in wanted:
@@ -1812,6 +1813,38 @@ def ports_info():
     conf = CONF or load_conf() or {}
     return {"ports": cur, "active": active, "internal": INTERNAL_WS, "panel_port": conf.get("port"),
             "ssh_port": SSH_PORT, "udpgw_installed": udpgw_installed(), "cert": os.path.exists(PEM_FILE)}
+
+
+# ------------------------------------------------------------------ Xray (3x-ui, installed from the server menu)
+XUI_BIN = "/usr/local/x-ui/x-ui"
+XUI_VERSION = "v2.9.3"
+
+
+def xui_info():
+    info = {"installed": os.path.exists(XUI_BIN), "active": False, "port": "", "path": "",
+            "scheme": "http", "version": XUI_VERSION}
+    if not info["installed"]:
+        return info
+    info["active"] = run(["systemctl", "is-active", "x-ui"], timeout=5)[1] == "active"
+    rc, out = run([XUI_BIN, "setting", "-show", "true"], timeout=10)
+    for line in out.splitlines():
+        k, _, v = line.partition(":")
+        k, v = k.strip(), v.strip()
+        if k == "port":
+            info["port"] = v
+        elif k == "webBasePath":
+            info["path"] = v
+    if info["port"].isdigit():
+        try:   # https when the port completes a TLS handshake
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            with socket.create_connection(("127.0.0.1", int(info["port"])), 2) as raw:
+                with ctx.wrap_socket(raw):
+                    info["scheme"] = "https"
+        except (OSError, ssl.SSLError):
+            pass
+    return info
 
 
 def user_row(name, u):
@@ -2273,6 +2306,8 @@ class Handler(BaseHTTPRequestHandler):
                                         "tracking": TRACKER.ok})
             if rel == "/ports":
                 return self.json_reply({"ok": True, **ports_info()})
+            if rel == "/xray":
+                return self.json_reply({"ok": True, **xui_info(), "host": panel_info()["host"]})
             if rel == "/backup":
                 stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M")
                 body = json.dumps(make_backup(), indent=2).encode()
@@ -3056,7 +3091,7 @@ function showLogin(message) {
 const PAGES = {
   dashboard: { title: 'Dashboard', icon: 'dashboard', render: pageDashboard },
   ssh: { title: 'SSH Manager', icon: 'users', render: pageSsh },
-  xray: { title: 'Xray Manager', icon: 'activity', render: (r) => pagePlanned(r, 'xray') },
+  xray: { title: 'Xray Manager', icon: 'activity', render: pageXray },
   openvpn: { title: 'OpenVPN Manager', icon: 'server', render: (r) => pagePlanned(r, 'openvpn') },
   wireguard: { title: 'WireGuard Manager', icon: 'key', render: (r) => pagePlanned(r, 'wireguard') },
   slowdns: { title: 'SlowDNS Manager', icon: 'activity', render: (r) => pagePlanned(r, 'slowdns') },
@@ -3191,7 +3226,7 @@ async function pageDashboard(root) {
 
 const PROTOCOLS = [
   ['ssh', 'SSH Manager', 'Accounts · WS · WSS · TLS', 'Management available', 'users', true],
-  ['xray', 'Xray Manager', 'VLESS · VMess · Trojan · Shadowsocks', 'Planned · not integrated', 'activity', false],
+  ['xray', 'Xray Manager', 'VLESS · VMess · Trojan · Shadowsocks', 'Managed by 3x-ui v2.9.3', 'activity', true],
   ['openvpn', 'OpenVPN Manager', 'TCP · UDP · certificates', 'Planned · not integrated', 'server', false],
   ['wireguard', 'WireGuard Manager', 'Direct UDP · WS · WSS · SSH', 'Planned · not integrated', 'key', false],
   ['slowdns', 'SlowDNS Manager', 'DNS tunnel', 'Planned · not integrated', 'activity', false],
@@ -3210,6 +3245,30 @@ function pagePlanned(root, key) {
   root.replaceChildren(h('div', { class: 'card' }, cardTitle(p[4], p[1]),
     h('p', { class: 'hint', text: p[2] }),
     h('p', { text: 'Planned · not integrated yet. This page will install and manage this protocol: ports, accounts and status.' })));
+}
+
+/* ------------------------------------------------------------------ Xray (3x-ui) */
+
+async function pageXray(root) {
+  const d = await api('/xray');
+  if (!d.installed) {
+    root.replaceChildren(h('div', { class: 'card' }, cardTitle('activity', `Xray Manager (3x-ui ${d.version})`),
+      h('p', { text: '3x-ui is not installed on this server yet.' }),
+      h('div', { class: 'callout info', text: 'Open the server terminal, run "menu" and choose option 13 (Install Xray). Then come back to this page.' })));
+    return;
+  }
+  const url = `${d.scheme}://${d.host}:${d.port}${d.path || '/'}`;
+  const rows = kvList([['status', 'Service'], ['port', 'Panel port'], ['path', 'Panel path'], ['ver', 'Version']]);
+  rows.set('status', d.active ? 'running' : 'stopped');
+  rows.set('port', d.port || '-');
+  rows.set('path', d.path || '/');
+  rows.set('ver', d.version);
+  root.replaceChildren(h('div', { class: 'card' }, cardTitle('activity', `Xray Manager (3x-ui ${d.version})`),
+    rows.root,
+    d.port ? h('div', { class: 'copy-list section-gap' }, copyRow('Panel URL', url)) : null,
+    d.port ? h('div', { class: 'section-gap' },
+      h('a', { class: 'btn btn-primary', href: url, target: '_blank', rel: 'noopener' }, icon('activity'), 'Open 3x-ui panel')) : null,
+    h('p', { class: 'hint section-gap', text: 'Inbounds, clients, traffic and expiry are managed inside 3x-ui. Forgot the login? Run "x-ui" in the server terminal. Open each inbound port in your firewall.' })));
 }
 
 /* ------------------------------------------------------------------ SSH manager (accounts + ports) */
@@ -3708,6 +3767,7 @@ WS_PORT=$(cat /etc/sshws/ws_port 2>/dev/null || echo off)
 WSS_PORT=$(cat /etc/sshws/wss_port 2>/dev/null || echo off)
 DOMAIN=$(cat /etc/sshws/domain 2>/dev/null)
 UDPGW=$(cat /etc/sshws/udpgw_port 2>/dev/null)
+XUI_VERSION=v2.9.3
 
 if [[ $EUID -ne 0 ]]; then
     echo -e "${RED}Run as root.${NC}"
@@ -3880,7 +3940,7 @@ list_users() {
     echo
     printf " ${WHITE}%-16s %-12s %-10s %-5s %-10s${NC}\n" "USERNAME" "EXPIRES" "DAYS LEFT" "MAX" "SPEED"
     echo -e " ${CYAN}----------------------------------------------------------${NC}"
-    local u exp m s sp left col
+    local u exp m s left col sp
     while IFS='|' read -r u exp m s; do
         [[ -z $u ]] && continue
         left=$(( ( $(date -d "$exp" +%s) - $(date +%s) ) / 86400 ))
@@ -4057,6 +4117,34 @@ panel_menu() {
     pause
 }
 
+install_xui() {
+    header
+    echo -e " ${YELLOW}--- Xray (3x-ui ${XUI_VERSION}) ---${NC}"
+    echo
+    if [[ -x /usr/local/x-ui/x-ui ]]; then
+        echo -e " 3x-ui is already installed. Manage it with: ${WHITE}x-ui${NC}"
+        echo -e " Open the ${WHITE}Xray Manager${NC} page in the web panel for its URL."
+        pause; return
+    fi
+    echo " The 3x-ui installer asks its own questions (panel port, SSL)."
+    echo " If port 80 is used by the WebSocket proxy, skip SSL or use a custom certificate."
+    echo
+    read -r -p " Install 3x-ui ${XUI_VERSION} now? [y/N]: " c
+    if [[ ! $c =~ ^[Yy]$ ]]; then
+        echo " Cancelled."
+        pause; return
+    fi
+    echo
+    bash <(curl -Ls "https://raw.githubusercontent.com/mhsanaei/3x-ui/${XUI_VERSION}/install.sh") "${XUI_VERSION}"
+    echo
+    if [[ -x /usr/local/x-ui/x-ui ]]; then
+        echo -e " ${GREEN}3x-ui installed.${NC} Open the Xray Manager page in the web panel."
+    else
+        echo -e " ${RED}3x-ui does not seem to be installed. Check the messages above.${NC}"
+    fi
+    pause
+}
+
 set_banner() {
     header
     echo -e " ${YELLOW}--- Login banner ---${NC}"
@@ -4118,7 +4206,7 @@ service_status() {
     echo -e " ${YELLOW}--- Services ---${NC}"
     echo
     local s
-    for s in ws-proxy ws-tls ssh udpgw ws-connlimit ws-panel; do
+    for s in ws-proxy ws-tls ssh udpgw ws-connlimit ws-panel x-ui; do
         if systemctl is-active --quiet "$s" 2>/dev/null || { [[ $s == ssh ]] && systemctl is-active --quiet sshd 2>/dev/null; }; then
             echo -e " $s : ${GREEN}running${NC}"
         else
@@ -4167,6 +4255,7 @@ while true; do
     echo -e " ${GREEN}10)${NC} Change speed limit"
     echo -e " ${GREEN}11)${NC} Torrent blocking on/off"
     echo -e " ${GREEN}12)${NC} Web panel (URL / password)"
+    echo -e " ${GREEN}13)${NC} Install Xray (3x-ui ${XUI_VERSION})"
     echo -e "  ${RED}0)${NC} Exit"
     echo
     read -r -p " Select option: " opt
@@ -4183,6 +4272,7 @@ while true; do
         10) change_speed ;;
         11) torrent_toggle ;;
         12) panel_menu ;;
+        13) install_xui ;;
         0) clear; exit 0 ;;
         *) echo -e " ${RED}Invalid option.${NC}"; sleep 1 ;;
     esac
@@ -4239,6 +4329,7 @@ else
     echo -e " Torrent block : ${RED}not active${NC} (run: torrent-block apply)"
 fi
 echo -e " Speed limits  : ${WHITE}per user (menu option 10)${NC}"
+echo -e " Xray (3x-ui)  : ${WHITE}install from the menu, option 13${NC}"
 if [[ $PANEL_OK == 1 ]]; then
     PANEL_HOST=${DOMAIN:-$(curl -s -m 5 ifconfig.me 2>/dev/null)}
     [[ -z $PANEL_HOST ]] && PANEL_HOST=$(hostname -I | awk '{print $1}')
