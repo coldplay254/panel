@@ -945,14 +945,18 @@ apply() {
         echo "iptables is not installed"
         return 1
     fi
-    modprobe xt_string 2>/dev/null
-    modprobe xt_owner 2>/dev/null
-    modprobe xt_connbytes 2>/dev/null
-    modprobe xt_connlimit 2>/dev/null
+    local m try rc
+    for m in nft_compat x_tables xt_tcpudp xt_conntrack xt_string xt_owner xt_connbytes xt_connlimit xt_REDIRECT; do
+        modprobe "$m" 2>/dev/null
+    done
     sysctl -qw net.netfilter.nf_conntrack_acct=1 2>/dev/null   # connbytes needs byte counters
-    local rc
-    build iptables 4
-    rc=$?
+    # right after boot or an install the match modules can still be loading: try a few times
+    for try in 1 2 3 4; do
+        build iptables 4
+        rc=$?
+        (( rc == 0 )) && break
+        sleep 3
+    done
     if (( rc == 3 )); then
         clear_all
         echo "this kernel's iptables has no 'string' match, so torrent blocking cannot be enabled here"
@@ -992,7 +996,7 @@ chmod 755 /usr/local/bin/torrent-block
 cat > /etc/systemd/system/torrent-block.service << EOF
 [Unit]
 Description=Torrent and abuse blocking for SSH tunnel users
-After=network.target
+After=network.target systemd-modules-load.service
 
 [Service]
 Type=oneshot
@@ -2953,9 +2957,9 @@ def dns_records(domain, ip):
     if not domain:
         return []
     parent = domain.split(".", 1)[1] if domain.count(".") >= 2 else domain
-    ns = "ns." + parent
-    return [{"type": "A", "name": ns, "value": ip or "your server IP"},
-            {"type": "NS", "name": domain, "value": ns}]
+    host = "vps." + parent          # the server's own name; the nameserver (NS) points at it
+    return [{"type": "A", "name": host, "value": ip or "your server IP"},
+            {"type": "NS", "name": domain, "value": host}]
 
 
 # ---- Slipstream server
@@ -2986,7 +2990,7 @@ def ss_fingerprint():
 def ss_validate(body):
     domain = str(body.get("domain", "") or "").strip().lower().strip(".")
     if domain and not SDNS_DOMAIN_RE.match(domain):
-        raise ApiError("Enter the tunnel domain, for example s.example.com")
+        raise ApiError("Enter the nameserver, for example ns.coldplay.com")
     try:
         public = int(body.get("public_port") or 53)
     except (TypeError, ValueError):
@@ -3198,12 +3202,12 @@ def _protocols_status():
     sd = sdns_load()
     sdp = [_pe(sd["public_port"], "udp", "SlowDNS public (redirected to %d)" % SDNS_INTERNAL, SDNS_INTERNAL)] if sd["domain"] else []
     add("slowdns", "SlowDNS", sdns_installed(), sdns_installed() and unit_active(SDNS_UNIT), sdp, "slowdns", configured=bool(sd["domain"]),
-        detail=(sd["domain"] or "Set a tunnel domain") )
+        detail=(sd["domain"] or "Set the nameserver") )
 
     ss = ss_load()
     ssp = [_pe(ss["public_port"], "udp", "Slipstream public (redirected to %d)" % SS_INTERNAL, SS_INTERNAL)] if ss["domain"] else []
     add("slipstream", "Slipstream", ss_installed(), ss_installed() and unit_active(SS_UNIT), ssp, "slipstream", configured=bool(ss["domain"]),
-        detail=(ss["domain"] or "Set a tunnel domain"))
+        detail=(ss["domain"] or "Set the nameserver"))
     return out
 
 
@@ -3977,7 +3981,7 @@ def sdns_validate(body):
     if engine not in ("ssh", "xray"):
         raise ApiError("Engine must be SSH or Xray")
     if domain and not SDNS_DOMAIN_RE.match(domain):
-        raise ApiError("Enter the tunnel domain, for example t.example.com")
+        raise ApiError("Enter the nameserver, for example ns.coldplay.com")
     try:
         mtu = int(body.get("mtu") or 1232)
         public = int(body.get("public_port") or 53)
@@ -5456,7 +5460,7 @@ async function pageSlipstream(root) {
       h('p', { text: 'Slipstream is not installed. The installer builds it with Rust (needs about 1 GB of free RAM). Build log: /tmp/slipstream-build.log. Re-run the installer to retry.' })));
     return;
   }
-  const domain = h('input', { class: 'input', placeholder: 's.example.com (empty = off)', spellcheck: 'false', autocapitalize: 'none' });
+  const domain = h('input', { class: 'input', placeholder: 'ns.coldplay.com (empty = off)', spellcheck: 'false', autocapitalize: 'none' });
   domain.value = d.domain || '';
   const pub = h('input', { class: 'input', type: 'number', min: '1', max: '65535', inputmode: 'numeric' });
   pub.value = d.public_port || '53';
@@ -5473,11 +5477,11 @@ async function pageSlipstream(root) {
   });
   root.replaceChildren(
     d.enabled ? recordsCard('DNS records for ' + d.domain, { records: d.records, domain: d.domain, port: d.public_port })
-      : h('div', { class: 'callout info' }, 'Enter a tunnel domain (a subdomain you control, for example s.example.com), apply, then create the DNS records shown here.'),
+      : h('div', { class: 'callout info' }, 'Enter the nameserver (a name you control, for example ns.coldplay.com), apply, then create the DNS records shown here. Clients put this same nameserver in the app.'),
     h('div', { class: 'card section-gap' }, h('div', { class: 'port-head' }, cardTitle('activity', 'Slipstream server (QUIC over DNS)'), stateBadge(d.active ? 'active' : (d.enabled ? 'off' : 'unset'))),
-      field('Tunnel domain', domain), field('Public UDP port', pub, 'Resolvers use 53. SlowDNS and Slipstream cannot both own port 53 on one IP: give one of them another port and use direct mode in the app.'), save),
+      field('Nameserver (NS)', domain, 'For example ns.coldplay.com. Clients enter this same name in the app.'), field('Public UDP port', pub, 'Resolvers use 53. SlowDNS and Slipstream cannot both own port 53 on one IP: give one of them another port and use direct mode in the app.'), save),
     d.enabled ? h('div', { class: 'card section-gap' }, cardTitle('key', 'App settings (Settings > Slipstream)'),
-      copyRow('Tunnel domain', d.domain), copyRow('DNS resolver', 'for example 8.8.8.8 (or ' + (d.ip || 'server IP') + ':' + d.public_port + ' with Direct to server)'),
+      copyRow('Nameserver (NS)', d.domain), copyRow('DNS resolver', 'for example 8.8.8.8 (or ' + (d.ip || 'server IP') + ':' + d.public_port + ' with Direct to server)'),
       copyRow('Certificate SHA-256', d.fingerprint || '-'), h('p', { class: 'hint', text: 'Server certificate (paste into the app to pin the server, optional):' }), textBox(d.cert, 8),
       h('p', { class: 'hint', text: `The tunnel forwards to SSH on port ${d.ssh_port}: sign in with an SSH account.` }), h('div', { class: 'section-gap' }, regen)) : null);
 }
@@ -5936,7 +5940,7 @@ async function pageSlowdns(root) {
       h('p', { text: 'SlowDNS (dnstt) is not installed. The installer needs Go to build it: apt install golang-go git, then re-run the installer. Build log: /tmp/dnstt-build.log' })));
     return;
   }
-  const domain = h('input', { class: 'input', placeholder: 't.example.com (empty = off)', spellcheck: 'false', autocapitalize: 'none' });
+  const domain = h('input', { class: 'input', placeholder: 'ns.coldplay.com (empty = off)', spellcheck: 'false', autocapitalize: 'none' });
   domain.value = d.domain || '';
   const engine = selectEl([['ssh', 'SSH (port ' + d.ssh_port + ')'], ['xray', 'Xray (V2Ray) inbound']], d.engine);
   const xr = selectEl(d.inbounds.length ? d.inbounds.map((i) => [String(i.port), `${i.remark || i.protocol} · ${i.protocol}/${i.network} · ${i.port}`]) : [['', 'No Xray inbounds yet']], d.xray_port || (d.inbounds[0] ? String(d.inbounds[0].port) : ''));
@@ -5963,13 +5967,13 @@ async function pageSlowdns(root) {
   const engRow = d.engine === 'ssh' ? [copyRow('SSH host', d.host), copyRow('SSH port', String(d.ssh_port)), h('p', { class: 'hint', text: 'Username and password: the SSH account (as for the other SSH methods).' })]
     : [h('p', { class: 'hint', text: `The tunnel leads to the Xray inbound on port ${d.xray_port}. Use that inbound's client settings in the app's Xray engine.` })];
   root.replaceChildren(
-    h('div', { class: 'callout info' }, 'DNS records at your DNS provider: 1) an A record, for example ns.example.com → ' + (d.ip || 'server IP') + '. 2) an NS record for the tunnel domain (for example t.example.com) pointing to ns.example.com. Resolvers then send the queries for the tunnel domain to this server.'),
+    h('div', { class: 'callout info' }, 'DNS records at your DNS provider: 1) an A record, for example vps.coldplay.com → ' + (d.ip || 'server IP') + '. 2) an NS record for your nameserver (for example ns.coldplay.com) pointing to vps.coldplay.com. Resolvers then send the queries for the nameserver name to this server. Clients enter the same nameserver in the app.'),
     h('div', { class: 'card section-gap' }, h('div', { class: 'port-head' }, cardTitle('activity', 'SlowDNS server (dnstt)'), status),
-      field('Tunnel domain', domain), field('Tunnel engine', engine), h('div', null, field('Xray inbound', xr)),
+      field('Nameserver (NS)', domain, 'For example ns.coldplay.com. Clients enter this same name in the app.'), field('Tunnel engine', engine), h('div', null, field('Xray inbound', xr)),
       field('Public UDP port', pub, 'Queries arriving on this port are handed to the tunnel. 53 is what resolvers use.'),
       field('MTU', mtu, 'Maximum size of server replies. 1232 works almost everywhere.'), save),
     d.enabled ? h('div', { class: 'card section-gap' }, cardTitle('key', 'App settings'),
-      copyRow('Tunnel domain', d.domain), copyRow('Server public key', d.pubkey || 'missing'), engRow,
+      copyRow('Nameserver (NS)', d.domain), copyRow('Server public key', d.pubkey || 'missing'), engRow,
       h('p', { class: 'hint', text: 'Resolver type is chosen in the app and works with every kind: DoH (for example https://dns.google/dns-query), DoT (dns.google) or UDP (for example 8.8.8.8). The server needs no change for it.' }), regen) : null);
   engine.addEventListener('change', sync);
   sync();
@@ -7490,7 +7494,7 @@ EOF
     SDNS_INFO=$(SSH_PORT=$SSH_PORT python3 /usr/local/bin/ssh-manager-panel.py setup-slowdns 2>&1)
     if [[ $SDNS_INFO == *ok=1* ]]; then
         SDNS_OK=1
-        echo -e "  Ready. Set the tunnel domain in the panel: SlowDNS Manager."
+        echo -e "  Ready. Set the nameserver (for example ns.coldplay.com) in the panel: SlowDNS Manager."
     else
         echo -e "${RED}  SlowDNS setup failed: ${SDNS_INFO}${NC}"
     fi
@@ -7977,7 +7981,7 @@ SS_NAT_EOF
 D=/etc/sshws/slipstream
 [[ -f $D/slipstream.env ]] && . $D/slipstream.env
 PORT=$(python3 -c 'import json;print(json.load(open("/etc/sshws/slipstream.json")).get("public_port","53"))' 2>/dev/null)
-echo "Tunnel domain : ${SS_DOMAIN:-not set (panel > Slipstream Manager)}"
+echo "Nameserver (NS): ${SS_DOMAIN:-not set (panel > Slipstream Manager)}"
 echo "Public UDP    : ${PORT:-53}"
 echo "Forwards to   : ${SS_TARGET:-127.0.0.1:22}"
 echo "Fingerprint   : $(openssl x509 -in $D/cert.pem -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)"
@@ -8016,7 +8020,7 @@ EOF
     SS_INFO=$(SSH_PORT=$SSH_PORT python3 /usr/local/bin/ssh-manager-panel.py setup-slipstream 2>&1)
     if [[ $SS_INFO == *ok=1* ]]; then
         SS_OK=1
-        echo -e "  Ready. Set the tunnel domain in the panel: Slipstream Manager."
+        echo -e "  Ready. Set the nameserver (for example ns.coldplay.com) in the panel: Slipstream Manager."
     else
         echo -e "${RED}  Slipstream setup failed: ${SS_INFO}${NC}"
     fi
@@ -8296,7 +8300,7 @@ else
 fi
 echo -e " Speed limits  : ${WHITE}per user (menu option 10)${NC}"
 if [[ $SDNS_OK == 1 ]]; then
-    echo -e " SlowDNS       : ${WHITE}ready${NC} (tunnel domain and engine: panel > SlowDNS Manager)"
+    echo -e " SlowDNS       : ${WHITE}ready${NC} (nameserver and engine: panel > SlowDNS Manager)"
 else
     echo -e " SlowDNS       : ${RED}not installed${NC} (see /tmp/dnstt-build.log, re-run the installer)"
 fi
@@ -8311,7 +8315,7 @@ else
     echo -e " AmneziaWG     : ${RED}not installed${NC} (see /tmp/awg-build.log, re-run the installer)"
 fi
 if [[ $SS_OK == 1 ]]; then
-    echo -e " Slipstream    : ${WHITE}ready${NC} (set the tunnel domain: panel > Slipstream Manager; app settings: slipstream-info)"
+    echo -e " Slipstream    : ${WHITE}ready${NC} (set the nameserver: panel > Slipstream Manager; app settings: slipstream-info)"
 else
     echo -e " Slipstream    : ${RED}not installed${NC} (see /tmp/slipstream-build.log, re-run the installer)"
 fi
