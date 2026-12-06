@@ -7502,7 +7502,7 @@ fi
 GO_BIN=""
 ensure_modern_go() {
     if [[ -x /usr/local/go-ws/bin/go ]]; then GO_BIN=/usr/local/go-ws/bin/go; return 0; fi
-    local arch names=() n url ok=0
+    local arch names=() n url ok=0 code
     case $(uname -m) in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) return 1 ;; esac
     # newest stable release that really has a Linux archive for this CPU (go.dev publishes the list as JSON)
     n=$(curl -fsSL -m 30 'https://go.dev/dl/?mode=json' 2>/dev/null | python3 -c '
@@ -7522,11 +7522,13 @@ except Exception:
     rm -f /var/tmp/go-ws.tgz
     for n in "${names[@]}"; do
         for url in "https://go.dev/dl/$n" "https://dl.google.com/go/$n" "https://golang.google.cn/dl/$n"; do
-            if curl -fsSL -m 900 "$url" -o /var/tmp/go-ws.tgz 2>/dev/null && tar -tzf /var/tmp/go-ws.tgz >/dev/null 2>&1; then ok=1; break 2; fi
+            code=$(curl -sSL -m 900 -w '%{http_code}' "$url" -o /var/tmp/go-ws.tgz 2>>/tmp/go-fetch.log)
+            if [[ $code == 200 ]] && tar -tzf /var/tmp/go-ws.tgz >/dev/null 2>&1; then ok=1; break 2; fi
+            echo "  Go download failed (HTTP ${code:-none}): $url" | tee -a /tmp/go-fetch.log >&2
             rm -f /var/tmp/go-ws.tgz
         done
     done
-    (( ok )) || { echo "  Could not download a Go toolchain (tried ${names[*]})." >&2; return 1; }
+    (( ok )) || { echo "  Could not download a Go toolchain (tried ${names[*]}). Details: /tmp/go-fetch.log" | tee -a /tmp/go-fetch.log /tmp/udpcustom-build.log /tmp/awg-build.log >&2; return 1; }
     rm -rf /usr/local/go-ws.new && mkdir -p /usr/local/go-ws.new || return 1
     tar -xzf /var/tmp/go-ws.tgz -C /usr/local/go-ws.new --strip-components=1 || { rm -rf /usr/local/go-ws.new /var/tmp/go-ws.tgz; return 1; }
     rm -rf /usr/local/go-ws && mv /usr/local/go-ws.new /usr/local/go-ws
