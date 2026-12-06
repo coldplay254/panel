@@ -43,14 +43,14 @@ fi
 if [[ -f /etc/security/limits.d/sshws.conf ]]; then
     cp -a /etc/security/limits.d/sshws.conf "$backup/" || exit 1
 fi
-units=(ws-panel ws-xray ws-proxy ws-tls ws-connlimit ws-limit torrent-block udpgw ws-ovpn-udp ws-ovpn-tcp ws-ovpn-relay ws-ovpn-tls ws-ovpn-nat)
+units=(ws-panel ws-xray ws-proxy ws-tls ws-connlimit ws-limit torrent-block udpgw ws-ovpn-udp ws-ovpn-tcp ws-ovpn-relay ws-ovpn-tls ws-ovpn-nat ws-slowdns)
 for unit in "${units[@]}"; do
     [[ -f /etc/systemd/system/$unit.service ]] || continue
     systemctl stop "$unit.service" || { echo "Could not stop $unit; uninstall incomplete."; exit 1; }
     systemctl disable "$unit.service" || exit 1
 done
 # Clear rules before removing their helper scripts.
-for helper in ws-limit torrent-block ovpn-nat; do
+for helper in ws-limit torrent-block ovpn-nat slowdns-nat; do
     if [[ -x /usr/local/bin/$helper ]]; then
         /usr/local/bin/$helper clear || { echo "Cleanup failed: $helper"; exit 1; }
     fi
@@ -67,7 +67,7 @@ rm -f /etc/security/limits.d/sshws.conf /etc/sysctl.d/99-sshws.conf /etc/letsenc
 if [[ $(readlink /usr/local/bin/menu) == /usr/local/bin/wsmenu ]]; then
     rm -f /usr/local/bin/menu || exit 1
 fi
-rm -f /etc/pam.d/ws-ovpn /etc/sysctl.d/99-sshws-ovpn.conf /usr/local/bin/{ovpn-relay.py,ovpn-nat,ws-proxy.py,ws-limit,ws-connlimit,torrent-block,ssh-manager-panel.py,wsmenu} || exit 1
+rm -f /etc/pam.d/ws-ovpn /etc/sysctl.d/99-sshws-ovpn.conf /usr/local/bin/{slowdns-nat,ovpn-relay.py,ovpn-nat,ws-proxy.py,ws-limit,ws-connlimit,torrent-block,ssh-manager-panel.py,wsmenu} || exit 1
 rm -rf /usr/local/share/ssh-manager /etc/sshws || exit 1
 rm -f /usr/local/bin/ws-uninstall || exit 1
 echo "VPN Manager uninstalled. Private configuration backup: $backup"
@@ -86,7 +86,7 @@ if [[ $# -gt 0 ]]; then
 fi
 
 # ---------- packages ----------
-echo -e "${YELLOW}[1/13] Installing packages...${NC}"
+echo -e "${YELLOW}[1/14] Installing packages...${NC}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y >/dev/null 2>&1
 apt-get install -y openssh-server stunnel4 openssl curl unzip python3 python3-qrcode python3-pil iproute2 iptables procps >/dev/null 2>&1 || {
@@ -96,7 +96,7 @@ apt-get install -y openssh-server stunnel4 openssl curl unzip python3 python3-qr
 mkdir -p /etc/sshws
 
 # ---------- ports ----------
-echo -e "${YELLOW}[2/13] Ports...${NC}"
+echo -e "${YELLOW}[2/14] Ports...${NC}"
 # WebSocket ports are chosen in the panel (SSH Manager > Ports); a re-run keeps them.
 # UDPGW is installed automatically on its fixed port (127.0.0.1:7300).
 systemctl stop ws-proxy ws-tls 2>/dev/null
@@ -134,7 +134,7 @@ else
 fi
 
 # ---------- certificate (used by the TLS port) ----------
-echo -e "${YELLOW}[3/13] Preparing TLS certificate...${NC}"
+echo -e "${YELLOW}[3/14] Preparing TLS certificate...${NC}"
 PEM=/etc/sshws/ssh-ws.pem
 CERT_TYPE="self-signed"
 LE_DIR="/etc/letsencrypt/live/${DOMAIN}"
@@ -192,7 +192,7 @@ if [[ $CERT_TYPE == "self-signed" ]]; then
 fi
 
 # ---------- sshd ----------
-echo -e "${YELLOW}[4/13] Configuring SSH...${NC}"
+echo -e "${YELLOW}[4/14] Configuring SSH...${NC}"
 # make sure password login is on (also in drop-in files)
 sed -i 's/^\s*PasswordAuthentication\s.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
 sed -i 's/^\s*PasswordAuthentication\s.*/PasswordAuthentication yes/' /etc/ssh/sshd_config.d/*.conf 2>/dev/null
@@ -204,7 +204,7 @@ grep -q '^UsePAM' /etc/ssh/sshd_config || sed -i '1i UsePAM yes' /etc/ssh/sshd_c
 touch /etc/sshws/users.db /etc/security/limits.d/sshws.conf
 
 # ---------- speed tuning ----------
-echo -e "${YELLOW}[5/13] Applying speed tuning (BBR, TCP buffers, SSH)...${NC}"
+echo -e "${YELLOW}[5/14] Applying speed tuning (BBR, TCP buffers, SSH)...${NC}"
 modprobe tcp_bbr 2>/dev/null
 echo tcp_bbr > /etc/modules-load.d/bbr.conf
 cat > /etc/sysctl.d/99-sshws.conf << 'EOF'
@@ -233,7 +233,7 @@ SSH_PORT=$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}')
 SSH_PORT=${SSH_PORT:-22}
 
 # ---------- udpgw ----------
-echo -e "${YELLOW}[6/13] Installing udpgw...${NC}"
+echo -e "${YELLOW}[6/14] Installing udpgw...${NC}"
 UDPGW_BIN=$(command -v badvpn-udpgw)
 
 build_udpgw() {
@@ -298,7 +298,7 @@ else
 fi
 
 # ---------- websocket proxy ----------
-echo -e "${YELLOW}[7/13] Installing the WebSocket proxy...${NC}"
+echo -e "${YELLOW}[7/14] Installing the WebSocket proxy...${NC}"
 cat > /usr/local/bin/ws-proxy.py << 'PY_EOF'
 #!/usr/bin/env python3
 # SSH WebSocket proxy - Script by Coldplay
@@ -499,7 +499,7 @@ systemctl daemon-reload
 systemctl disable ws-proxy ws-tls >/dev/null 2>&1   # the panel switches them on when a port is chosen
 
 # ---------- speed-limit helper ----------
-echo -e "${YELLOW}[8/13] Installing per-user limits and torrent blocking...${NC}"
+echo -e "${YELLOW}[8/14] Installing per-user limits and torrent blocking...${NC}"
 cat > /usr/local/bin/ws-limit << 'LIMIT_EOF'
 #!/bin/bash
 # Per-user speed limits for SSH tunnels - Script by Coldplay
@@ -921,7 +921,7 @@ systemctl disable rpcbind.service rpcbind.socket >/dev/null 2>&1
 systemctl mask rpcbind.service rpcbind.socket >/dev/null 2>&1
 
 # ---------- web panel ----------
-echo -e "${YELLOW}[9/13] Installing the SSH Manager web panel...${NC}"
+echo -e "${YELLOW}[9/14] Installing the SSH Manager web panel...${NC}"
 PANEL_OK=0
 PANEL_PASS=""
 if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)' 2>/dev/null; then
@@ -3349,6 +3349,142 @@ def ovpn_tick():
     OVPN_LIVE["online"] = dict(online)
 
 
+# ------------------------------------------------------------------ SlowDNS (dnstt: DoH / DoT / UDP resolvers, Noise public key)
+SDNS_DIR = os.path.join(SSHWS_DIR, "slowdns")
+SDNS_STORE = os.path.join(SSHWS_DIR, "slowdns.json")
+SDNS_BIN = "/usr/local/bin/dnstt-server"
+SDNS_UNIT = "ws-slowdns"
+SDNS_INTERNAL = 5300           # dnstt listens here; the public DNS port is redirected to it
+SDNS_LOCK = threading.RLock()
+SDNS_DOMAIN_RE = re.compile(r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+
+
+def sdns_installed():
+    return os.path.exists(SDNS_BIN) and os.path.exists(f"/etc/systemd/system/{SDNS_UNIT}.service")
+
+
+def sdns_load():
+    try:
+        with open(SDNS_STORE) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    if not isinstance(d, dict):
+        d = {}
+    return {"domain": str(d.get("domain", "") or ""), "engine": d.get("engine") if d.get("engine") in ("ssh", "xray") else "ssh",
+            "xray_port": str(d.get("xray_port", "") or ""), "public_port": str(d.get("public_port", "") or "53"),
+            "mtu": str(d.get("mtu", "") or "1232")}
+
+
+def sdns_save(st):
+    atomic_write(SDNS_STORE, json.dumps(st, indent=2), 0o600)
+
+
+def sdns_pubkey():
+    return read_text(os.path.join(SDNS_DIR, "server.pub"))
+
+
+def sdns_genkey(force=False):
+    os.makedirs(SDNS_DIR, exist_ok=True)
+    priv, pub = os.path.join(SDNS_DIR, "server.key"), os.path.join(SDNS_DIR, "server.pub")
+    if not force and os.path.exists(priv) and os.path.exists(pub):
+        return
+    for p in (priv, pub):
+        if os.path.exists(p):
+            os.remove(p)
+    rc, out = run([SDNS_BIN, "-gen-key", "-privkey-file", priv, "-pubkey-file", pub], timeout=20)
+    if rc != 0 or not os.path.exists(pub):
+        raise ApiError("Could not create the SlowDNS key pair: " + out, 500)
+    os.chmod(priv, 0o600)
+    os.chmod(pub, 0o644)
+
+
+def sdns_target(st):
+    return f"127.0.0.1:{SSH_PORT if st['engine'] == 'ssh' else st['xray_port']}"
+
+
+def sdns_validate(body):
+    domain = str(body.get("domain", "") or "").strip().lower().strip(".")
+    engine = str(body.get("engine", "ssh"))
+    if engine not in ("ssh", "xray"):
+        raise ApiError("Engine must be SSH or Xray")
+    if domain and not SDNS_DOMAIN_RE.match(domain):
+        raise ApiError("Enter the tunnel domain, for example t.example.com")
+    try:
+        mtu = int(body.get("mtu") or 1232)
+        public = int(body.get("public_port") or 53)
+    except (TypeError, ValueError):
+        raise ApiError("Port and MTU must be numbers")
+    if not 512 <= mtu <= 1400:
+        raise ApiError("MTU must be between 512 and 1400")
+    if not 1 <= public <= 65535 or public == SDNS_INTERNAL:
+        raise ApiError("Public UDP port must be from 1 to 65535 (not %d)" % SDNS_INTERNAL)
+    if str(public) == ovpn_ports().get("udp"):
+        raise ApiError(f"UDP port {public} is used by OpenVPN UDP")
+    xp = ""
+    if engine == "xray":
+        xp = str(body.get("xray_port", "") or "").strip()
+        ports = {str(ib["port"]): ib for ib in xray_load()["inbounds"]}
+        if xp not in ports:
+            raise ApiError("Choose one of your Xray inbounds (create it in Xray Manager first)")
+    return {"domain": domain, "engine": engine, "xray_port": xp, "public_port": str(public), "mtu": str(mtu)}
+
+
+def sdns_apply(st=None, old=None):
+    with SDNS_LOCK:
+        if not sdns_installed():
+            raise ApiError("SlowDNS is not installed. Re-run the installer (needs Go to build dnstt).")
+        cur = sdns_load()
+        st = st or cur
+        old = old or cur
+        sdns_genkey()
+        atomic_write(os.path.join(SDNS_DIR, "slowdns.env"),
+                     f"SDNS_DOMAIN={st['domain'] or 'unset.invalid'}\nSDNS_TARGET={sdns_target(st)}\nSDNS_MTU={st['mtu']}\n", 0o644)
+        atomic_write(os.path.join(SDNS_DIR, "nat.env"), f"PUBLIC_PORT={st['public_port']}\nINTERNAL_PORT={SDNS_INTERNAL}\n", 0o644)
+        sdns_save(st)
+        run(["systemctl", "daemon-reload"], timeout=20)
+        if st["domain"]:
+            run(["systemctl", "enable", SDNS_UNIT], timeout=20)
+            run(["systemctl", "restart", SDNS_UNIT], timeout=40)
+        else:
+            run(["systemctl", "disable", "--now", SDNS_UNIT], timeout=30)
+        if ufw_active():
+            if old["domain"] and (not st["domain"] or old["public_port"] != st["public_port"]):
+                run(["ufw", "delete", "allow", old["public_port"] + "/udp"], timeout=15)
+            if st["domain"]:
+                run(["ufw", "allow", st["public_port"] + "/udp"], timeout=15)
+                run(["ufw", "allow", f"{SDNS_INTERNAL}/udp"], timeout=15)
+            elif old["domain"]:
+                run(["ufw", "delete", "allow", f"{SDNS_INTERNAL}/udp"], timeout=15)
+        log("slowdns applied: " + (st["domain"] or "off"))
+
+
+def sdns_save_settings(body):
+    with SDNS_LOCK:
+        old = sdns_load()
+        sdns_apply(sdns_validate(body), old)
+
+
+def sdns_regen():
+    with SDNS_LOCK:
+        if not sdns_installed():
+            raise ApiError("SlowDNS is not installed.")
+        sdns_genkey(force=True)
+        if sdns_load()["domain"]:
+            run(["systemctl", "restart", SDNS_UNIT], timeout=40)
+
+
+def sdns_overview():
+    st = sdns_load()
+    inst = sdns_installed()
+    info = panel_info()
+    return {"ok": True, "installed": inst, **st, "enabled": bool(st["domain"]),
+            "active": inst and run(["systemctl", "is-active", SDNS_UNIT], timeout=5)[1] == "active",
+            "pubkey": sdns_pubkey() if inst else "", "host": info["host"], "ip": info["ip"], "ssh_port": SSH_PORT,
+            "inbounds": [{"port": ib["port"], "remark": ib.get("remark", ""), "protocol": ib["protocol"], "network": ib["network"]}
+                         for ib in xray_load()["inbounds"]]}
+
+
 # --------------------------------------------------------------------------- HTTP
 
 CONF = load_conf() or {}
@@ -3536,6 +3672,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_reply(xray_overview())
             if rel == "/ovpn":
                 return self.json_reply(ovpn_overview())
+            if rel == "/slowdns":
+                return self.json_reply(sdns_overview())
             if rel == "/backup":
                 stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M")
                 body = json.dumps(make_backup(), indent=2).encode()
@@ -3577,6 +3715,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_reply({"ok": True, "relogin": True})
             if rel == "/xray/install":
                 return self.json_reply(xray_start_install())
+            if rel == "/slowdns":
+                sdns_save_settings(self.read_json())
+                return self.json_reply(sdns_overview())
+            if rel == "/slowdns/regen-key":
+                sdns_regen()
+                return self.json_reply(sdns_overview())
             if rel == "/ovpn/ports":
                 ovpn_set_ports(self.read_json())
                 return self.json_reply(ovpn_overview())
@@ -3705,6 +3849,20 @@ def cli(argv):
             if not os.path.exists(OVPN_STORE):
                 ovpn_save(ovpn_load())
             ovpn_apply()
+        except ApiError as e:
+            print("error=" + e.message)
+            return 1
+        print("ok=1")
+        return 0
+    if cmd == "setup-slowdns":
+        try:
+            if not sdns_installed():
+                print("error=dnstt is not installed")
+                return 1
+            sdns_genkey()
+            if not os.path.exists(SDNS_STORE):
+                sdns_save(sdns_load())
+            sdns_apply()
         except ApiError as e:
             print("error=" + e.message)
             return 1
@@ -4428,7 +4586,7 @@ const PAGES = {
   xray: { title: 'Xray Manager', icon: 'activity', render: pageXray },
   openvpn: { title: 'OpenVPN Manager', icon: 'server', render: pageOvpn },
   wireguard: { title: 'WireGuard Manager', icon: 'key', render: (r) => pagePlanned(r, 'wireguard') },
-  slowdns: { title: 'SlowDNS Manager', icon: 'activity', render: (r) => pagePlanned(r, 'slowdns') },
+  slowdns: { title: 'SlowDNS Manager', icon: 'activity', render: pageSlowdns },
   backup: { title: 'Backup & Restore', icon: 'backup', render: pageBackup },
   settings: { title: 'Settings', icon: 'settings', render: pageSettings },
 };
@@ -4563,7 +4721,7 @@ const PROTOCOLS = [
   ['xray', 'Xray Manager', 'VLESS · VMess · Trojan · Shadowsocks', 'Native Xray-core inbounds', 'activity', true],
   ['openvpn', 'OpenVPN Manager', 'TCP · UDP · Payload · Proxy · TLS · WS · SNI', 'Native OpenVPN + relay', 'server', true],
   ['wireguard', 'WireGuard Manager', 'Direct UDP · WS · WSS · SSH', 'Planned · not integrated', 'key', false],
-  ['slowdns', 'SlowDNS Manager', 'DNS tunnel', 'Planned · not integrated', 'activity', false],
+  ['slowdns', 'SlowDNS Manager', 'dnstt · DoH · DoT · UDP', 'SSH or Xray over DNS', 'activity', true],
 ];
 
 function protocolCards() {
@@ -5026,6 +5184,54 @@ async function pageOvpn(root) {
   }, 5000));
 }
 
+/* ------------------------------------------------------------------ SlowDNS */
+
+async function pageSlowdns(root) {
+  const d = await api('/slowdns');
+  if (!d.installed) {
+    root.replaceChildren(h('div', { class: 'card' }, cardTitle('activity', 'SlowDNS Manager'),
+      h('p', { text: 'SlowDNS (dnstt) is not installed. The installer needs Go to build it: apt install golang-go git, then re-run the installer. Build log: /tmp/dnstt-build.log' })));
+    return;
+  }
+  const domain = h('input', { class: 'input', placeholder: 't.example.com (empty = off)', spellcheck: 'false', autocapitalize: 'none' });
+  domain.value = d.domain || '';
+  const engine = selectEl([['ssh', 'SSH (port ' + d.ssh_port + ')'], ['xray', 'Xray (V2Ray) inbound']], d.engine);
+  const xr = selectEl(d.inbounds.length ? d.inbounds.map((i) => [String(i.port), `${i.remark || i.protocol} · ${i.protocol}/${i.network} · ${i.port}`]) : [['', 'No Xray inbounds yet']], d.xray_port || (d.inbounds[0] ? String(d.inbounds[0].port) : ''));
+  const pub = h('input', { class: 'input', type: 'number', min: '1', max: '65535', inputmode: 'numeric' });
+  pub.value = d.public_port || '53';
+  const mtu = h('input', { class: 'input', type: 'number', min: '512', max: '1400', inputmode: 'numeric' });
+  mtu.value = d.mtu || '1232';
+  const sync = () => { xr.parentNode.style.display = engine.value === 'xray' ? '' : 'none'; };
+  const save = h('button', { class: 'btn btn-primary', type: 'button' }, icon('server'), 'Apply');
+  save.addEventListener('click', async () => {
+    save.disabled = true;
+    try {
+      await api('/slowdns', { method: 'POST', body: { domain: domain.value.trim(), engine: engine.value, xray_port: xr.value, public_port: pub.value, mtu: mtu.value } });
+      toast('SlowDNS applied', 'good');
+      await pageSlowdns(root);
+    } catch (e) { toast(e.message, 'bad'); save.disabled = false; }
+  });
+  const regen = h('button', { class: 'btn btn-danger', type: 'button' }, icon('refresh'), 'New key pair');
+  regen.addEventListener('click', async () => {
+    if (!(await confirmBox('New key pair', 'All clients must update the server public key, otherwise they cannot connect any more.', 'Create', true))) return;
+    try { await api('/slowdns/regen-key', { method: 'POST' }); toast('New key created', 'good'); await pageSlowdns(root); } catch (e) { toast(e.message, 'bad'); }
+  });
+  const status = h('span', { class: 'badge ' + (d.active ? 'good' : 'off') }, h('span', { class: 'dot ' + (d.active ? 'good' : '') }), d.active ? 'Running' : 'Off');
+  const engRow = d.engine === 'ssh' ? [copyRow('SSH host', d.host), copyRow('SSH port', String(d.ssh_port)), h('p', { class: 'hint', text: 'Username and password: the SSH account (as for the other SSH methods).' })]
+    : [h('p', { class: 'hint', text: `The tunnel leads to the Xray inbound on port ${d.xray_port}. Use that inbound's client settings in the app's Xray engine.` })];
+  root.replaceChildren(
+    h('div', { class: 'callout info' }, 'DNS records at your DNS provider: 1) an A record, for example ns.example.com → ' + (d.ip || 'server IP') + '. 2) an NS record for the tunnel domain (for example t.example.com) pointing to ns.example.com. Resolvers then send the queries for the tunnel domain to this server.'),
+    h('div', { class: 'card section-gap' }, h('div', { class: 'port-head' }, cardTitle('activity', 'SlowDNS server (dnstt)'), status),
+      field('Tunnel domain', domain), field('Tunnel engine', engine), h('div', null, field('Xray inbound', xr)),
+      field('Public UDP port', pub, 'Queries arriving on this port are handed to the tunnel. 53 is what resolvers use.'),
+      field('MTU', mtu, 'Maximum size of server replies. 1232 works almost everywhere.'), save),
+    d.enabled ? h('div', { class: 'card section-gap' }, cardTitle('key', 'App settings'),
+      copyRow('Tunnel domain', d.domain), copyRow('Server public key', d.pubkey || 'missing'), engRow,
+      h('p', { class: 'hint', text: 'Resolver type is chosen in the app and works with every kind: DoH (for example https://dns.google/dns-query), DoT (dns.google) or UDP (for example 8.8.8.8). The server needs no change for it.' }), regen) : null);
+  engine.addEventListener('change', sync);
+  sync();
+}
+
 /* ------------------------------------------------------------------ users */
 
 async function getInfo() {
@@ -5441,7 +5647,7 @@ else
 fi
 
 # ---------- menu ----------
-echo -e "${YELLOW}[10/13] Installing menu...${NC}"
+echo -e "${YELLOW}[10/14] Installing menu...${NC}"
 cat_uninstaller > /usr/local/bin/ws-uninstall
 chmod 700 /usr/local/bin/ws-uninstall
 
@@ -5968,7 +6174,7 @@ MENU_EOF
 chmod +x /usr/local/bin/wsmenu
 
 # ---------- OpenVPN ----------
-echo -e "${YELLOW}[11/13] Installing OpenVPN...${NC}"
+echo -e "${YELLOW}[11/14] Installing OpenVPN...${NC}"
 OVPN_OK=0
 if apt-get install -y openvpn openssl iptables >/dev/null 2>&1 && command -v openvpn >/dev/null 2>&1 \
    && [[ -f /usr/local/bin/ssh-manager-panel.py ]]; then
@@ -6321,7 +6527,7 @@ else
 fi
 
 # ---------- Xray-core ----------
-echo -e "${YELLOW}[12/13] Installing Xray-core...${NC}"
+echo -e "${YELLOW}[12/14] Installing Xray-core...${NC}"
 XRAY_OK=0
 if [[ -x /usr/local/bin/xray ]]; then
     XRAY_OK=1
@@ -6337,7 +6543,7 @@ else
     rm -f /tmp/xray-install.sh
 fi
 
-echo -e "${YELLOW}[13/13] Setting up the Xray inbound manager...${NC}"
+echo -e "${YELLOW}[13/14] Setting up the Xray inbound manager...${NC}"
 XRAY_VER=""
 if [[ $XRAY_OK == 1 ]]; then
     systemctl disable --now xray >/dev/null 2>&1      # the installer's own service is not used
@@ -6350,6 +6556,88 @@ if [[ $XRAY_OK == 1 ]]; then
     fi
 else
     echo -e "  Skipped (Xray-core is not installed)."
+fi
+
+# ---------- SlowDNS (dnstt) ----------
+echo -e "${YELLOW}[14/14] Installing SlowDNS (dnstt)...${NC}"
+SDNS_OK=0
+if [[ ! -x /usr/local/bin/dnstt-server && -f /usr/local/bin/ssh-manager-panel.py ]]; then
+    apt-get install -y golang-go git ca-certificates >/dev/null 2>&1
+    sdns_tmp=$(mktemp -d)
+    (
+        cd "$sdns_tmp" || exit 1
+        export HOME=/root GOPATH="$sdns_tmp/gopath" GOCACHE="$sdns_tmp/gocache" GOFLAGS=-mod=mod
+        git clone -q https://www.bamsoftware.com/git/dnstt.git || exit 1
+        cd dnstt/dnstt-server || exit 1
+        go build -o /usr/local/bin/dnstt-server . || exit 1
+    ) >/tmp/dnstt-build.log 2>&1
+    rm -rf "$sdns_tmp"
+fi
+if [[ -x /usr/local/bin/dnstt-server && -f /usr/local/bin/ssh-manager-panel.py ]]; then
+    mkdir -p /etc/sshws/slowdns
+    cat > /usr/local/bin/slowdns-nat << 'SDNS_NAT_EOF'
+#!/bin/bash
+# Redirects the public DNS port to the local dnstt server - Script by Coldplay
+CHAIN=WSSDNS
+[[ -f /etc/sshws/slowdns/nat.env ]] && . /etc/sshws/slowdns/nat.env
+PUBLIC_PORT=${PUBLIC_PORT:-53}; INTERNAL_PORT=${INTERNAL_PORT:-5300}
+clear_rules() {
+    for ipt in iptables ip6tables; do
+        command -v $ipt >/dev/null 2>&1 || continue
+        $ipt -t nat -D PREROUTING -j $CHAIN 2>/dev/null
+        $ipt -t nat -F $CHAIN 2>/dev/null; $ipt -t nat -X $CHAIN 2>/dev/null
+    done
+}
+case "$1" in
+apply)
+    clear_rules
+    for ipt in iptables ip6tables; do
+        command -v $ipt >/dev/null 2>&1 || continue
+        $ipt -t nat -N $CHAIN 2>/dev/null || continue
+        $ipt -t nat -A $CHAIN -p udp --dport "$PUBLIC_PORT" -j REDIRECT --to-ports "$INTERNAL_PORT"
+        $ipt -t nat -I PREROUTING 1 -j $CHAIN
+    done ;;
+clear) clear_rules ;;
+*) echo "usage: slowdns-nat apply|clear"; exit 1 ;;
+esac
+exit 0
+SDNS_NAT_EOF
+    chmod 755 /usr/local/bin/slowdns-nat
+    # the key is copied to a private runtime directory so the server itself can run as nobody
+    cat > /etc/systemd/system/ws-slowdns.service << 'EOF'
+[Unit]
+Description=SlowDNS (dnstt server) managed by the VPN panel
+After=network-online.target ws-proxy.service
+
+[Service]
+Type=simple
+User=nobody
+RuntimeDirectory=ws-dnstt
+RuntimeDirectoryMode=0700
+EnvironmentFile=-/etc/sshws/slowdns/slowdns.env
+ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/slowdns/server.key /run/ws-dnstt/server.key
+ExecStart=/usr/local/bin/dnstt-server -udp :5300 -privkey-file /run/ws-dnstt/server.key -mtu ${SDNS_MTU} ${SDNS_DOMAIN} ${SDNS_TARGET}
+ExecStartPost=+/usr/local/bin/slowdns-nat apply
+ExecStopPost=+/usr/local/bin/slowdns-nat clear
+NoNewPrivileges=true
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl disable ws-slowdns >/dev/null 2>&1
+    SDNS_INFO=$(SSH_PORT=$SSH_PORT python3 /usr/local/bin/ssh-manager-panel.py setup-slowdns 2>&1)
+    if [[ $SDNS_INFO == *ok=1* ]]; then
+        SDNS_OK=1
+        echo -e "  Ready. Set the tunnel domain in the panel: SlowDNS Manager."
+    else
+        echo -e "${RED}  SlowDNS setup failed: ${SDNS_INFO}${NC}"
+    fi
+else
+    echo -e "${RED}  dnstt could not be built (see /tmp/dnstt-build.log). Everything else is installed; re-run the installer to retry.${NC}"
 fi
 
 # "menu" shortcut, unless another script already owns that name
@@ -6401,6 +6689,11 @@ else
     echo -e " Torrent block : ${RED}not active${NC} (run: torrent-block apply)"
 fi
 echo -e " Speed limits  : ${WHITE}per user (menu option 10)${NC}"
+if [[ $SDNS_OK == 1 ]]; then
+    echo -e " SlowDNS       : ${WHITE}ready${NC} (tunnel domain and engine: panel > SlowDNS Manager)"
+else
+    echo -e " SlowDNS       : ${RED}not installed${NC} (see /tmp/dnstt-build.log, re-run the installer)"
+fi
 if [[ $OVPN_OK == 1 ]]; then
     echo -e " OpenVPN       : ${WHITE}ready${NC} (ports and methods: panel > OpenVPN Manager)"
 else
