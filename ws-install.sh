@@ -25,6 +25,66 @@ echo -e "${RED}             Script by Coldplay${NC}"
 echo -e "${CYAN}==============================================${NC}"
 echo
 
+# ---------- safe uninstall ----------
+cat_uninstaller() {
+    cat <<'UNINSTALL_EOF'
+#!/bin/bash
+set -u
+[[ $EUID -eq 0 ]] || { echo 'Run as root.'; exit 1; }
+echo 'Remove VPN Manager services and files? SSH accounts, OpenSSH, certificates and shared packages are retained.'
+echo 'Existing VPN connections will disconnect. Use ordinary SSH or the VPS console.'
+read -r -p 'Type UNINSTALL to confirm: ' answer </dev/tty || exit 1
+[[ $answer == UNINSTALL ]] || { echo 'Cancelled.'; exit 0; }
+umask 077
+backup=$(mktemp -d /root/sshws-backup.XXXXXXXX) || exit 1
+if [[ -d /etc/sshws ]]; then
+    cp -a /etc/sshws "$backup/" || exit 1
+fi
+if [[ -f /etc/security/limits.d/sshws.conf ]]; then
+    cp -a /etc/security/limits.d/sshws.conf "$backup/" || exit 1
+fi
+units=(ws-panel ws-xray ws-proxy ws-tls ws-connlimit ws-limit torrent-block udpgw)
+for unit in "${units[@]}"; do
+    [[ -f /etc/systemd/system/$unit.service ]] || continue
+    systemctl stop "$unit.service" || { echo "Could not stop $unit; uninstall incomplete."; exit 1; }
+    systemctl disable "$unit.service" || exit 1
+done
+# Clear rules before removing their helper scripts.
+for helper in ws-limit torrent-block; do
+    if [[ -x /usr/local/bin/$helper ]]; then
+        /usr/local/bin/$helper clear || { echo "Cleanup failed: $helper"; exit 1; }
+    fi
+done
+for unit in "${units[@]}"; do
+    rm -f "/etc/systemd/system/$unit.service" || exit 1
+done
+systemctl daemon-reload || exit 1
+# Remove only the banner directive pointing at our own file.
+if [[ -f /etc/ssh/sshd_config ]]; then
+    sed -i '\|^[[:space:]]*Banner[[:space:]]\+/etc/sshws/banner[[:space:]]*$|d' /etc/ssh/sshd_config || exit 1
+fi
+rm -f /etc/security/limits.d/sshws.conf /etc/sysctl.d/99-sshws.conf /etc/letsencrypt/renewal-hooks/deploy/sshws.sh || exit 1
+if [[ $(readlink /usr/local/bin/menu) == /usr/local/bin/wsmenu ]]; then
+    rm -f /usr/local/bin/menu || exit 1
+fi
+rm -f /usr/local/bin/{ws-proxy.py,ws-limit,ws-connlimit,torrent-block,ssh-manager-panel.py,wsmenu} || exit 1
+rm -rf /usr/local/share/ssh-manager /etc/sshws || exit 1
+rm -f /usr/local/bin/ws-uninstall || exit 1
+echo "VPN Manager uninstalled. Private configuration backup: $backup"
+echo 'Existing SSH settings, Xray binary, certificates and Linux accounts retained. Review SSH settings and certificate renewal hooks manually.'
+UNINSTALL_EOF
+}
+if [[ ${1:-} == --uninstall ]]; then
+    tmp=$(mktemp) || exit 1
+    cat_uninstaller > "$tmp" || exit 1
+    bash "$tmp"; rc=$?
+    rm -f "$tmp"
+    exit "$rc"
+fi
+if [[ $# -gt 0 ]]; then
+    echo 'Usage: bash ws-install.sh [--uninstall]'; exit 1
+fi
+
 # ---------- packages ----------
 echo -e "${YELLOW}[1/12] Installing packages...${NC}"
 export DEBIAN_FRONTEND=noninteractive
@@ -478,8 +538,12 @@ clear_all() {
     fw_clear
     for dev in "$(cat "$IFACE_FILE" 2>/dev/null)" "$(detect_iface)"; do
         [[ -z $dev ]] && continue
-        tc qdisc del dev "$dev" root 2>/dev/null
-        tc qdisc del dev "$dev" ingress 2>/dev/null
+        if tc qdisc show dev "$dev" | grep -q "^qdisc htb 1: root" && [[ -f $IFACE_FILE ]]; then
+            tc qdisc del dev "$dev" root 2>/dev/null
+        fi
+        if tc filter show dev "$dev" parent ffff: 2>/dev/null | grep -q "ifbws0"; then
+            tc qdisc del dev "$dev" ingress 2>/dev/null
+        fi
     done
     ip link del "$IFB" 2>/dev/null
     rm -f "$IFACE_FILE"
@@ -2072,9 +2136,7 @@ def xray_inbound_obj(ib, users):
             xs["host"] = ib["host"]
         stream["xhttpSettings"] = xs
     if ib["security"] == "tls":
-        tls = {"certificates": [{"certificateFile": PEM_FILE, "keyFile": PEM_FILE}]}
-        if ib["host"]:
-            tls["serverName"] = ib["host"]
+        tls = {"minVersion": "1.2", "certificates": [{"certificateFile": ib.get("cert_file") or PEM_FILE, "keyFile": ib.get("key_file") or PEM_FILE}]}
         stream["tlsSettings"] = tls
     return {"tag": f"in-{ib['id']}", "listen": "0.0.0.0", "port": ib["port"], "protocol": p,
             "settings": settings, "streamSettings": stream,
@@ -2138,9 +2200,9 @@ def xray_sync(cfg, eff):
         if not xray_installed():
             raise ApiError("Xray-core is not installed. Install it first.")
         os.makedirs(SSHWS_DIR, exist_ok=True)
-        tmp = XRAY_CONFIG + ".test"
+        tmp = os.path.splitext(XRAY_CONFIG)[0] + ".test.json"
         atomic_write(tmp, cfg, 0o600)
-        rc, out = run([XRAY_BIN, "run", "-test", "-config", tmp], timeout=30)
+        rc, out = run([XRAY_BIN, "run", "-test", "-format=json", "-config", tmp], timeout=30)
         if rc != 0:
             try:
                 os.remove(tmp)
@@ -2168,7 +2230,19 @@ def xray_sync(cfg, eff):
         run(["systemctl", "restart", "ws-xray"], timeout=30)
         time.sleep(1)
         if not xray_active():
-            raise ApiError("Xray-core did not start. Check: journalctl -u ws-xray -n 30")
+            if old_text:
+                atomic_write(XRAY_CONFIG, old_text, 0o600)
+            else:
+                try:
+                    os.remove(XRAY_CONFIG)
+                except OSError:
+                    pass
+            RUNNING["eff"] = None
+            if active and old_text:
+                run(["systemctl", "restart", "ws-xray"], timeout=30)
+            else:
+                run(["systemctl", "disable", "--now", "ws-xray"], timeout=30)
+            raise ApiError("Xray-core did not start; previous configuration restored. Check: journalctl -u ws-xray -n 30")
         RUNNING["eff"] = eff
 
 
@@ -2196,7 +2270,7 @@ def xray_link(ib, c, host):
     p, net, sec = ib["protocol"], ib["network"], ib["security"]
     label = f"{ib['remark']}-{c['email']}"
     name = urllib.parse.quote(label, safe="")
-    sni = ib["host"] or host
+    sni = ib.get("sni") or ib["host"] or host
     q = {"type": net, "security": sec}
     if p == "vless":
         q["encryption"] = "none"
@@ -2273,6 +2347,7 @@ def xray_overview():
             "id": ib["id"], "remark": ib["remark"], "enabled": ib.get("enabled", True), "port": ib["port"],
             "protocol": ib["protocol"], "network": ib["network"], "security": ib["security"],
             "host": ib["host"], "path": ib["path"], "service": ib["service"], "method": ib["method"],
+            "cert_file": ib.get("cert_file") or PEM_FILE, "key_file": ib.get("key_file") or PEM_FILE, "sni": ib.get("sni", ""),
             "up": iu["up"], "down": iu["down"], "all": iu["all_up"] + iu["all_down"],
             "counts": n, "clients": cl,
         })
@@ -2295,8 +2370,22 @@ def xray_fields(body, ib=None):
         raise ApiError("Unknown transport")
     if security not in ("none", "tls"):
         raise ApiError("Security must be none or tls")
-    if security == "tls" and not os.path.exists(PEM_FILE):
-        raise ApiError("No TLS certificate was found. Re-run the installer to create one.")
+    cert_file = str(body.get("cert_file", (ib or {}).get("cert_file", "")) or PEM_FILE).strip()
+    key_file = str(body.get("key_file", (ib or {}).get("key_file", "")) or PEM_FILE).strip()
+    sni = str(body.get("sni", (ib or {}).get("sni", "")) or "").strip().lower()
+    if not HOST_RE.match(sni):
+        raise ApiError("SNI must be a domain name")
+    if security == "tls":
+        for path_value in (cert_file, key_file):
+            if not os.path.isabs(path_value) or not os.path.isfile(path_value) or not os.access(path_value, os.R_OK):
+                raise ApiError("TLS requires readable absolute certificate and private key file paths")
+        try:
+            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert_file, key_file)
+        except (OSError, ValueError):
+            raise ApiError("Cannot load TLS certificate and private key; check PEM format and matching key")
+        rc, _ = run(["openssl", "x509", "-in", cert_file, "-noout", "-checkend", "0"], timeout=10)
+        if rc != 0:
+            raise ApiError("TLS certificate is expired or invalid")
     host = str(body.get("host", "") or "").strip().lower()
     if not HOST_RE.match(host):
         raise ApiError("Host must be a domain name")
@@ -2312,7 +2401,8 @@ def xray_fields(body, ib=None):
     if method not in SS_METHODS:
         raise ApiError("Unknown cipher")
     return {"remark": remark, "protocol": protocol, "port": port, "network": network, "security": security,
-            "host": host, "path": path, "service": service, "method": method}
+            "host": host, "path": path, "service": service, "method": method,
+            "cert_file": cert_file, "key_file": key_file, "sni": sni}
 
 
 def xray_check_port(store, port, self_id=None):
@@ -3502,7 +3592,8 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent
 .proto .psub, .proto .pstat { font-size: 13px; color: var(--muted); }
 .proto .pstat { margin-top: 6px; }
 .proto .pstat.on { color: var(--good); }
-.tabbar { display: flex; gap: 8px; margin-bottom: 16px; }
+.tabbar { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+.ssh-port-tab { font-weight: 700; padding: 12px 22px; border: 2px solid var(--accent); }
 .port-row { display: grid; grid-template-columns: 1fr 160px; gap: 16px; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--border); }
 .port-label { display: flex; gap: 10px; align-items: flex-start; }
 .port-name { font-weight: 600; }
@@ -4145,33 +4236,38 @@ async function pageXray(root) {
     proto.disabled = edit;
     const port = h('input', { class: 'input', type: 'number', min: '1', max: '65535', value: String(f.port) });
     const net = selectEl(XRAY_NETS, f.network);
-    const sec = selectEl([['none', 'None'], ['tls', d.cert ? 'TLS' : 'TLS (no certificate)']], f.security);
+    const sec = selectEl([['none', 'None'], ['tls', 'TLS']], f.security);
     const host = h('input', { class: 'input', autocomplete: 'off', placeholder: 'optional', value: f.host });
     const path = h('input', { class: 'input mono', value: f.path });
     const service = h('input', { class: 'input mono', value: f.service });
     const method = selectEl(d.ss_methods.map((m) => [m, m]), f.method);
+    const certFile = h('input', { class: 'input mono', value: f.cert_file || '', placeholder: '/etc/letsencrypt/live/example.com/fullchain.pem' });
+    const keyFile = h('input', { class: 'input mono', value: f.key_file || '', placeholder: '/etc/letsencrypt/live/example.com/privkey.pem' });
+    const sni = h('input', { class: 'input', value: f.sni || '', placeholder: 'example.com' });
+    const tlsFields = h('div', { class: 'card section-gap' }, field('TLS certificate file', certFile, 'Absolute PEM path; blank uses panel certificate.'), field('TLS private key file', keyFile, 'Absolute PEM path; blank uses panel certificate.'), field('TLS SNI', sni, 'Client server name; blank uses Host or panel address.'));
     const fPath = field('Path', path), fSvc = field('gRPC service name', service), fMethod = field('Cipher', method);
     const sync = () => {
       const ss = proto.value === 'shadowsocks';
       if (ss) { net.value = 'tcp'; sec.value = 'none'; }
       net.disabled = ss; sec.disabled = ss;
+      tlsFields.classList.toggle('hidden', sec.value !== 'tls');
       fPath.classList.toggle('hidden', !(net.value === 'ws' || net.value === 'xhttp'));
       fSvc.classList.toggle('hidden', net.value !== 'grpc');
       fMethod.classList.toggle('hidden', !ss);
     };
-    [proto, net].forEach((el) => el.addEventListener('change', sync));
+    [proto, net, sec].forEach((el) => el.addEventListener('change', sync));
     sync();
     const body = h('div', null,
       field('Remark', remark),
       h('div', { class: 'grid-2' }, field('Protocol', proto, edit ? 'The protocol cannot change after creation.' : ''),
         field('Port', h('div', { class: 'input-row' }, port, h('button', { class: 'btn', type: 'button', onclick: () => { port.value = String(randPort()); } }, 'Random')))),
       h('div', { class: 'grid-2' }, field('Transport', net), field('Security', sec)),
-      fMethod, field('Host / SNI', host, 'WebSocket Host header and TLS server name. Optional.'), fPath, fSvc, err);
+      fMethod, field('Transport Host', host, 'Optional transport host; also used as fallback SNI.'), fPath, fSvc, tlsFields, err);
     openModal(edit ? `Edit ${f.remark}` : 'Add inbound', body, [closeBtn('Cancel'), btn(edit ? 'Save changes' : 'Create inbound', 'btn-primary', async (close, b) => {
       err.textContent = '';
       b.disabled = true;
       try {
-        const payload = { remark: remark.value, protocol: proto.value, port: Number(port.value), network: net.value, security: sec.value, host: host.value, path: path.value, service: service.value, method: method.value };
+        const payload = { remark: remark.value, protocol: proto.value, port: Number(port.value), network: net.value, security: sec.value, host: host.value, path: path.value, service: service.value, method: method.value, cert_file: certFile.value, key_file: keyFile.value, sni: sni.value };
         await api(edit ? `/xray/inbounds/${ib.id}/update` : '/xray/inbounds', { method: 'POST', body: payload });
         close();
         toast(edit ? 'Inbound updated' : 'Inbound created', 'good');
@@ -4228,7 +4324,7 @@ async function pageXray(root) {
 async function pageSsh(root) {
   let tab = state.sshTab || 'accounts';
   const body = h('div');
-  const tabs = [['accounts', 'Accounts'], ['ports', 'Ports']];
+  const tabs = [['accounts', 'Accounts'], ['ports', 'SSH Port Settings']];
   const show = () => {
     stopTimers();
     body.replaceChildren(h('div', { class: 'center-load' }, h('span', { class: 'spinner' })));
@@ -4237,7 +4333,7 @@ async function pageSsh(root) {
     });
   };
   const chips = tabs.map(([k, label]) => {
-    const c = h('button', { class: 'chip' + (k === tab ? ' active' : ''), type: 'button', text: label });
+    const c = h('button', { class: 'chip' + (k === 'ports' ? ' ssh-port-tab' : '') + (k === tab ? ' active' : ''), type: 'button', text: label });
     c.addEventListener('click', () => {
       tab = k; state.sshTab = k;
       chips.forEach((x, i) => x.classList.toggle('active', tabs[i][0] === k));
@@ -4724,6 +4820,9 @@ fi
 
 # ---------- menu ----------
 echo -e "${YELLOW}[10/12] Installing menu...${NC}"
+cat_uninstaller > /usr/local/bin/ws-uninstall
+chmod 700 /usr/local/bin/ws-uninstall
+
 cat > /usr/local/bin/wsmenu << 'MENU_EOF'
 #!/bin/bash
 # SSH over WebSocket user manager - Script by Coldplay
@@ -5220,6 +5319,7 @@ while true; do
     echo -e " ${GREEN}11)${NC} Torrent blocking on/off"
     echo -e " ${GREEN}12)${NC} Web panel (URL / password)"
     echo -e " ${GREEN}13)${NC} Install Xray-core (inbound manager)"
+    echo -e " ${RED}14)${NC} Uninstall VPN Manager"
     echo -e "  ${RED}0)${NC} Exit"
     echo
     read -r -p " Select option: " opt
@@ -5237,6 +5337,7 @@ while true; do
         11) torrent_toggle ;;
         12) panel_menu ;;
         13) install_xray ;;
+        14) /usr/local/bin/ws-uninstall; exit $? ;;
         0) clear; exit 0 ;;
         *) echo -e " ${RED}Invalid option.${NC}"; sleep 1 ;;
     esac
