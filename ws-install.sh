@@ -31,7 +31,7 @@ cat_uninstaller() {
 #!/bin/bash
 set -u
 [[ $EUID -eq 0 ]] || { echo 'Run as root.'; exit 1; }
-echo 'Remove VPN Manager and EVERY protocol (SSH WS/TLS, Xray, OpenVPN, WireGuard, AmneziaWG, UDP Custom, SlowDNS, Slipstream)?'
+echo 'Remove VPN Manager and EVERY protocol (SSH WS/TLS, Xray, OpenVPN, WireGuard, AmneziaWG, UDP Custom, SlowDNS, QUICStorm, EtherNova)?'
 echo 'Linux accounts, OpenSSH, certificates and apt packages are retained. A private backup of all settings is saved first.'
 echo 'Existing VPN connections will disconnect. Use ordinary SSH or the VPS console.'
 read -r -p 'Type UNINSTALL to confirm: ' answer </dev/tty || exit 1
@@ -50,7 +50,10 @@ fi
 if [[ -d /etc/wireguard ]]; then
     cp -a /etc/wireguard "$backup/" || exit 1
 fi
-units=(ws-panel ws-xray ws-proxy ws-tls ws-connlimit ws-limit torrent-block udpgw ws-ovpn-udp ws-ovpn-tcp ws-ovpn-relay ws-ovpn-tls ws-ovpn-nat ws-slowdns ws-udpcustom ws-awg ws-wg ws-slipstream)
+if [[ -f /opt/ethernova/vpn_server.config ]]; then
+    cp -a /opt/ethernova/vpn_server.config "$backup/" || exit 1
+fi
+units=(ws-panel ws-xray ws-proxy ws-tls ws-connlimit ws-limit torrent-block udpgw ws-ovpn-udp ws-ovpn-tcp ws-ovpn-relay ws-ovpn-tls ws-ovpn-nat ws-slowdns ws-udpcustom ws-awg ws-wg ws-slipstream ws-ethernova)
 systemctl disable --now ws-autoreboot.timer torrent-block-watch.timer ws-udpcustom-watch.timer >/dev/null 2>&1
 rm -f /etc/systemd/system/ws-udpcustom-watch.timer /etc/systemd/system/ws-udpcustom-watch.service /etc/systemd/system/ws-autoreboot.timer /etc/systemd/system/ws-autoreboot.service /etc/systemd/system/torrent-block-watch.timer /etc/systemd/system/torrent-block-watch.service
 for unit in "${units[@]}"; do
@@ -59,7 +62,7 @@ for unit in "${units[@]}"; do
     systemctl disable "$unit.service" || exit 1
 done
 # Clear rules before removing their helper scripts.
-for helper in ws-limit torrent-block ovpn-nat slowdns-nat udpcustom-nat slipstream-nat; do
+for helper in ws-limit torrent-block ovpn-nat slowdns-nat udpcustom-nat slipstream-nat ethernova-guard; do
     if [[ -x /usr/local/bin/$helper ]]; then
         /usr/local/bin/$helper clear || { echo "Cleanup failed: $helper"; exit 1; }
     fi
@@ -83,6 +86,10 @@ def env(p):
         pass
     return d
 out = ["5300/udp", "5301/udp"]
+for p, k, proto in (("/etc/sshws/ethernova/params.env", "EN_TCP", "tcp"), ("/etc/sshws/ethernova/params.env", "EN_UDP", "udp")):
+    v = env(p).get(k)
+    if v and v != "0":
+        out.append(v + "/" + proto)
 for f in ("slowdns.json", "slipstream.json"):
     d = j("/etc/sshws/" + f)
     if d.get("domain"):
@@ -114,8 +121,9 @@ rm -f /etc/security/limits.d/sshws.conf /etc/sysctl.d/99-sshws.conf /etc/letsenc
 if [[ $(readlink /usr/local/bin/menu) == /usr/local/bin/wsmenu ]]; then
     rm -f /usr/local/bin/menu || exit 1
 fi
-rm -f /etc/pam.d/ws-ovpn /etc/sysctl.d/99-sshws-ovpn.conf /etc/sysctl.d/99-sshws-awg.conf /etc/sysctl.d/99-sshws-wg.conf /etc/amnezia/amneziawg/awg0.conf /etc/wireguard/wg0.conf /usr/local/bin/{ws-autoreboot,slipstream-nat,slipstream-info,slipstream-server,dnstt-server,wg-client,awg-client,udpcustom-info,udp-custom-server,awg-client,awg,awg-quick,amneziawg-go,slowdns-nat,ovpn-relay.py,ovpn-nat,ws-proxy.py,ws-limit,ws-connlimit,torrent-block,ssh-manager-panel.py,wsmenu} || exit 1
-rm -rf /usr/local/share/ssh-manager /usr/local/go-ws /etc/sshws /etc/amnezia || exit 1
+rm -f /etc/pam.d/ws-ovpn /etc/sysctl.d/99-sshws-ovpn.conf /etc/sysctl.d/99-sshws-awg.conf /etc/sysctl.d/99-sshws-wg.conf /etc/amnezia/amneziawg/awg0.conf /etc/wireguard/wg0.conf /usr/local/bin/{ws-autoreboot,slipstream-nat,slipstream-info,quicstorm-info,slipstream-server,ethernova-client,ethernova-guard,dnstt-server,wg-client,awg-client,udpcustom-info,udp-custom-server,awg-client,awg,awg-quick,amneziawg-go,slowdns-nat,ovpn-relay.py,ovpn-nat,ws-proxy.py,ws-limit,ws-connlimit,torrent-block,ssh-manager-panel.py,wsmenu} || exit 1
+rm -rf /usr/local/share/ssh-manager /usr/local/go-ws /etc/sshws /etc/amnezia /opt/ethernova || exit 1
+id ethernova >/dev/null 2>&1 && userdel ethernova >/dev/null 2>&1
 if [[ -x /usr/local/bin/xray && ! -f /etc/systemd/system/xray.service && ! -f /etc/systemd/system/x-ui.service ]]; then
     read -r -p 'Also delete the Xray-core binary? [Y/n]: ' ans </dev/tty || ans=n
     [[ ${ans:-Y} =~ ^[Nn] ]] || rm -f /usr/local/bin/xray
@@ -137,7 +145,7 @@ if [[ $# -gt 0 ]]; then
 fi
 
 # ---------- packages ----------
-echo -e "${YELLOW}[1/18] Installing packages...${NC}"
+echo -e "${YELLOW}[1/19] Installing packages...${NC}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y >/dev/null 2>&1
 apt-get install -y openssh-server stunnel4 openssl curl unzip python3 python3-qrcode python3-pil iproute2 iptables procps >/dev/null 2>&1 || {
@@ -147,7 +155,7 @@ apt-get install -y openssh-server stunnel4 openssl curl unzip python3 python3-qr
 mkdir -p /etc/sshws
 
 # ---------- ports ----------
-echo -e "${YELLOW}[2/18] Ports...${NC}"
+echo -e "${YELLOW}[2/19] Ports...${NC}"
 # WebSocket ports are chosen in the panel (SSH Manager > Ports); a re-run keeps them.
 # UDPGW is installed automatically on its fixed port (127.0.0.1:7300).
 systemctl stop ws-proxy ws-tls 2>/dev/null
@@ -185,7 +193,7 @@ else
 fi
 
 # ---------- certificate (used by the TLS port) ----------
-echo -e "${YELLOW}[3/18] Preparing TLS certificate...${NC}"
+echo -e "${YELLOW}[3/19] Preparing TLS certificate...${NC}"
 PEM=/etc/sshws/ssh-ws.pem
 CERT_TYPE="self-signed"
 LE_DIR="/etc/letsencrypt/live/${DOMAIN}"
@@ -243,7 +251,7 @@ if [[ $CERT_TYPE == "self-signed" ]]; then
 fi
 
 # ---------- sshd ----------
-echo -e "${YELLOW}[4/18] Configuring SSH...${NC}"
+echo -e "${YELLOW}[4/19] Configuring SSH...${NC}"
 # make sure password login is on (also in drop-in files)
 sed -i 's/^\s*PasswordAuthentication\s.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
 sed -i 's/^\s*PasswordAuthentication\s.*/PasswordAuthentication yes/' /etc/ssh/sshd_config.d/*.conf 2>/dev/null
@@ -255,7 +263,7 @@ grep -q '^UsePAM' /etc/ssh/sshd_config || sed -i '1i UsePAM yes' /etc/ssh/sshd_c
 touch /etc/sshws/users.db /etc/security/limits.d/sshws.conf
 
 # ---------- speed tuning ----------
-echo -e "${YELLOW}[5/18] Applying speed tuning (BBR, TCP buffers, SSH)...${NC}"
+echo -e "${YELLOW}[5/19] Applying speed tuning (BBR, TCP buffers, SSH)...${NC}"
 modprobe tcp_bbr 2>/dev/null
 echo tcp_bbr > /etc/modules-load.d/bbr.conf
 cat > /etc/sysctl.d/99-sshws.conf << 'EOF'
@@ -284,7 +292,7 @@ SSH_PORT=$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}')
 SSH_PORT=${SSH_PORT:-22}
 
 # ---------- udpgw ----------
-echo -e "${YELLOW}[6/18] Installing udpgw...${NC}"
+echo -e "${YELLOW}[6/19] Installing udpgw...${NC}"
 UDPGW_BIN=$(command -v badvpn-udpgw)
 
 build_udpgw() {
@@ -349,7 +357,7 @@ else
 fi
 
 # ---------- websocket proxy ----------
-echo -e "${YELLOW}[7/18] Installing the WebSocket proxy...${NC}"
+echo -e "${YELLOW}[7/19] Installing the WebSocket proxy...${NC}"
 cat > /usr/local/bin/ws-proxy.py << 'PY_EOF'
 #!/usr/bin/env python3
 # SSH WebSocket proxy - Script by Coldplay
@@ -550,7 +558,7 @@ systemctl daemon-reload
 systemctl disable ws-proxy ws-tls >/dev/null 2>&1   # the panel switches them on when a port is chosen
 
 # ---------- speed-limit helper ----------
-echo -e "${YELLOW}[8/18] Installing per-user limits and torrent blocking...${NC}"
+echo -e "${YELLOW}[8/19] Installing per-user limits and torrent blocking...${NC}"
 cat > /usr/local/bin/ws-limit << 'LIMIT_EOF'
 #!/bin/bash
 # Per-user speed limits for SSH tunnels - Script by Coldplay
@@ -820,6 +828,7 @@ cat > /usr/local/bin/torrent-block << 'TORRENT_EOF'
 # Settings (optional): /etc/sshws/torrent.conf  ->  CONNLIMIT=400   (0 turns the connection cap off)
 
 USERS=1000-65534
+ENUID=$(id -u ethernova 2>/dev/null)   # EtherNova's NAT sockets belong to this user
 RESOLV=${RESOLV_CONF:-/etc/resolv.conf}
 [[ -f /etc/sshws/torrent.conf ]] && . /etc/sshws/torrent.conf
 CONNLIMIT=${CONNLIMIT:-400}
@@ -853,6 +862,10 @@ remove_rules() {   # remove_rules <iptables|ip6tables>
     while "$ipt" -D OUTPUT -j abuse-defender 2>/dev/null; do :; done
     while "$ipt" -D OUTPUT -m owner --uid-owner "$USERS" -j TORRENT_CHAIN_OUTPUT 2>/dev/null; do :; done
     while "$ipt" -D OUTPUT -m owner --uid-owner "$USERS" -j abuse-defender 2>/dev/null; do :; done
+    if [[ -n $ENUID ]]; then
+        while "$ipt" -D OUTPUT -m owner --uid-owner "$ENUID" -j TORRENT_CHAIN_OUTPUT 2>/dev/null; do :; done
+        while "$ipt" -D OUTPUT -m owner --uid-owner "$ENUID" -m conntrack --ctstate NEW -j abuse-defender 2>/dev/null; do :; done
+    fi
     for c in "${CHAINS[@]}"; do "$ipt" -F "$c" 2>/dev/null; done
     for c in "${CHAINS[@]}"; do "$ipt" -X "$c" 2>/dev/null; done
 }
@@ -929,6 +942,10 @@ build() {   # build <iptables|ip6tables> <4|6>
     "$ipt" -I FORWARD 1 -j TORRENT_CHAIN_FORWARD || return 1
     "$ipt" -I OUTPUT 1 -m owner --uid-owner "$USERS" -j TORRENT_CHAIN_OUTPUT || return 1
     "$ipt" -I OUTPUT 1 -m owner --uid-owner "$USERS" -j abuse-defender || return 1
+    if [[ -n $ENUID ]]; then
+        "$ipt" -I OUTPUT 1 -m owner --uid-owner "$ENUID" -j TORRENT_CHAIN_OUTPUT || return 1
+        "$ipt" -I OUTPUT 1 -m owner --uid-owner "$ENUID" -m conntrack --ctstate NEW -j abuse-defender || return 1
+    fi
     return 0
 }
 
@@ -1038,7 +1055,7 @@ systemctl disable rpcbind.service rpcbind.socket >/dev/null 2>&1
 systemctl mask rpcbind.service rpcbind.socket >/dev/null 2>&1
 
 # ---------- web panel ----------
-echo -e "${YELLOW}[9/18] Installing the VPN Manager web panel...${NC}"
+echo -e "${YELLOW}[9/19] Installing the VPN Manager web panel...${NC}"
 PANEL_OK=0
 PANEL_PASS=""
 if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)' 2>/dev/null; then
@@ -1838,10 +1855,10 @@ class Stats(threading.Thread):
                   ("ws-xray", "Xray-core", ["ws-xray"]),
                   ("torrent-block", "Torrent blocking", ["torrent-block"])]
         for _u, _l in (("ws-ovpn-udp", "OpenVPN UDP"), ("ws-ovpn-tcp", "OpenVPN TCP"), ("ws-udpcustom", "UDP Custom"), ("ws-awg", "AmneziaWG"),
-                       ("ws-wg", "WireGuard")):
+                       ("ws-wg", "WireGuard"), ("ws-ethernova", "EtherNova")):
             if unit_exists(_u):
                 wanted.append((_u, _l, [_u]))
-        for _u, _l, _st in (("ws-slowdns", "SlowDNS", sdns_load), ("ws-slipstream", "Slipstream", ss_load)):
+        for _u, _l, _st in (("ws-slowdns", "SlowDNS", sdns_load), ("ws-slipstream", "QUICStorm", ss_load)):
             if unit_exists(_u) and _st()["domain"]:
                 wanted.append((_u, _l, [_u]))
         out = []
@@ -2921,7 +2938,7 @@ def set_paused(name, paused):
         return {"ok": True, "user": user_row(name, users[name])}
 
 
-# ------------------------------------------------------------------ more protocols (WireGuard, AmneziaWG, UDP Custom, Slipstream) and overview
+# ------------------------------------------------------------------ more protocols (WireGuard, AmneziaWG, UDP Custom, QUICStorm, EtherNova) and overview
 SS_DIR = os.path.join(SSHWS_DIR, "slipstream")
 SS_STORE = os.path.join(SSHWS_DIR, "slipstream.json")
 SS_BIN = "/usr/local/bin/slipstream-server"
@@ -2932,6 +2949,7 @@ UDPC_CFG = os.path.join(SSHWS_DIR, "udpcustom", "config.json")
 WGC = {
     "wg": {"tool": "/usr/local/bin/wg-client", "unit": "ws-wg", "dir": "/etc/sshws/wg", "label": "WireGuard", "iface": "wg0"},
     "awg": {"tool": "/usr/local/bin/awg-client", "unit": "ws-awg", "dir": "/etc/sshws/awg", "label": "AmneziaWG", "iface": "awg0"},
+    "ethernova": {"tool": "/usr/local/bin/ethernova-client", "unit": "ws-ethernova", "dir": "/etc/sshws/ethernova", "label": "EtherNova", "iface": ""},
 }
 CLIENT_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
@@ -2962,7 +2980,7 @@ def dns_records(domain, ip):
             {"type": "NS", "name": domain, "value": host}]
 
 
-# ---- Slipstream server
+# ---- QUICStorm server (QUIC over DNS)
 def ss_installed():
     return os.path.exists(SS_BIN) and unit_exists(SS_UNIT)
 
@@ -3009,7 +3027,7 @@ def ss_validate(body):
 def ss_apply(st=None, old=None):
     with SS_LOCK:
         if not ss_installed():
-            raise ApiError("Slipstream is not installed. Re-run the installer (it needs Rust to build the server).")
+            raise ApiError("QUICStorm is not installed. Re-run the installer (it needs Rust to build the server).")
         cur = ss_load()
         st = st or cur
         old = old or cur
@@ -3029,7 +3047,7 @@ def ss_apply(st=None, old=None):
                 run(["ufw", "delete", "allow", old["public_port"] + "/udp"], timeout=15)
             if st["domain"]:
                 run(["ufw", "allow", st["public_port"] + "/udp"], timeout=15)
-        log("slipstream applied: " + (st["domain"] or "off"))
+        log("QUICStorm applied: " + (st["domain"] or "off"))
 
 
 def ss_save_settings(body):
@@ -3041,7 +3059,7 @@ def ss_save_settings(body):
 def ss_regen():
     with SS_LOCK:
         if not ss_installed():
-            raise ApiError("Slipstream is not installed")
+            raise ApiError("QUICStorm is not installed")
         key, crt = os.path.join(SS_DIR, "key.pem"), os.path.join(SS_DIR, "cert.pem")
         rc, out = run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "3650",
                        "-subj", "/CN=slipstream", "-keyout", key, "-out", crt], timeout=30)
@@ -3100,7 +3118,7 @@ def wgc_api(body):
     if action == "remove":
         return {"ok": True}
     env = env_file(w["dir"] + "/params.env")
-    port = env.get("WG_PORT") or env.get("AWG_PORT") or ""
+    port = env.get("WG_PORT") or env.get("AWG_PORT") or env.get("EN_PORT") or ""
     return {"ok": True, "installed": True, "label": w["label"], "active": unit_active(w["unit"]), "port": port,
             "host": panel_info()["host"], "clients": [l for l in out.splitlines() if l.strip()]}
 
@@ -3109,6 +3127,12 @@ def wgc_count(kind):
     w = WGC[kind]
     if not os.path.exists(w["tool"]):
         return 0
+    if kind == "ethernova":
+        try:
+            with open(w["dir"] + "/users.json") as f:
+                return len(json.load(f))
+        except (OSError, ValueError, TypeError):
+            return 0
     try:
         return len([f for f in os.listdir(w["dir"] + "/clients") if f.endswith(".conf")])
     except OSError:
@@ -3205,9 +3229,19 @@ def _protocols_status():
         detail=(sd["domain"] or "Set the nameserver") )
 
     ss = ss_load()
-    ssp = [_pe(ss["public_port"], "udp", "Slipstream public (redirected to %d)" % SS_INTERNAL, SS_INTERNAL)] if ss["domain"] else []
-    add("slipstream", "Slipstream", ss_installed(), ss_installed() and unit_active(SS_UNIT), ssp, "slipstream", configured=bool(ss["domain"]),
+    ssp = [_pe(ss["public_port"], "udp", "QUICStorm public (redirected to %d)" % SS_INTERNAL, SS_INTERNAL)] if ss["domain"] else []
+    add("slipstream", "QUICStorm", ss_installed(), ss_installed() and unit_active(SS_UNIT), ssp, "slipstream", configured=bool(ss["domain"]),
         detail=(ss["domain"] or "Set the nameserver"))
+    enw = WGC["ethernova"]
+    enenv = env_file(enw["dir"] + "/params.env")
+    en_inst = os.path.exists(enw["tool"]) and unit_exists(enw["unit"]) and bool(enenv.get("EN_TCP"))
+    enp = []
+    if en_inst:
+        enp.append(_pe(enenv["EN_TCP"], "tcp", "EtherNova TCP"))
+        if enenv.get("EN_UDP", "0") not in ("", "0"):
+            enp.append(_pe(enenv["EN_UDP"], "udp", "EtherNova UDP"))
+    add("ethernova", "EtherNova", en_inst, en_inst and unit_active(enw["unit"]), enp, "ethernova",
+        detail="Fast VPN with user accounts" + (f" · {wgc_count('ethernova')} users" if en_inst else ""))
     return out
 
 
@@ -3245,7 +3279,7 @@ def settings_overview():
                     "pubkey": sdns_pubkey() if sdns_installed() else ""})
     ss = ss_load()
     if ss["domain"]:
-        dns.append({"label": "Slipstream", "domain": ss["domain"], "port": ss["public_port"], "records": dns_records(ss["domain"], info["ip"]),
+        dns.append({"label": "QUICStorm", "domain": ss["domain"], "port": ss["public_port"], "records": dns_records(ss["domain"], info["ip"]),
                     "fingerprint": ss_fingerprint() if ss_installed() else ""})
     return {"ok": True, "protocols": [{k: v for k, v in p.items() if k != "ports"} for p in protos], "ports": rows, "dns": dns,
             "server": {"host": info["host"], "ip": info["ip"], "domain": info["domain"], "ssh_port": SSH_PORT, "ufw": ufw_active()}}
@@ -3269,8 +3303,8 @@ def report_text():
 # ---- backup of every protocol (files are stored base64 inside the same JSON as the users)
 BACKUP_ITEMS = [(os.path.join(SSHWS_DIR, n), False) for n in
                 ("xray.json", "xray-config.json", "xray-usage.json", "ovpn.json", "slowdns.json", "slipstream.json")] + \
-               [(os.path.join(SSHWS_DIR, n), True) for n in ("ovpn", "slowdns", "slipstream", "udpcustom", "awg", "wg")] + \
-               [("/etc/amnezia/amneziawg/awg0.conf", False), ("/etc/wireguard/wg0.conf", False)]
+               [(os.path.join(SSHWS_DIR, n), True) for n in ("ovpn", "slowdns", "slipstream", "udpcustom", "awg", "wg", "ethernova")] + \
+               [("/etc/amnezia/amneziawg/awg0.conf", False), ("/etc/wireguard/wg0.conf", False), ("/opt/ethernova/vpn_server.config", False)]
 BACKUP_RESTART = ("ws-xray", "ws-ovpn-udp", "ws-ovpn-tcp", "ws-ovpn-relay", "ws-ovpn-tls", "ws-udpcustom", "ws-awg", "ws-wg")
 BACKUP_FILE_MAX = 524288
 BACKUP_TOTAL_MAX = 12 * 1024 * 1024
@@ -3315,6 +3349,10 @@ def backup_restore_files(files):
     if not isinstance(files, dict) or len(files) > 5000:
         raise ApiError("The protocol data in this backup is not valid")
     n = 0
+    en_stopped = False
+    if "/opt/ethernova/vpn_server.config" in files and unit_exists("ws-ethernova"):
+        run(["systemctl", "stop", "ws-ethernova"], timeout=40)
+        en_stopped = True
     for path, meta in files.items():
         if not backup_allowed(path) or not isinstance(meta, dict):
             continue
@@ -3338,6 +3376,8 @@ def backup_restore_files(files):
         except OSError as e:
             log(f"restore: could not write {path}: {e}")
     run(["systemctl", "daemon-reload"], timeout=20)
+    if en_stopped:
+        run(["systemctl", "start", "ws-ethernova"], timeout=40)
     for fn, ok in ((sdns_apply, sdns_installed), (ss_apply, ss_installed)):
         if ok():
             try:
@@ -3995,7 +4035,7 @@ def sdns_validate(body):
         raise ApiError(f"UDP port {public} is used by OpenVPN UDP")
     sst = ss_load()
     if sst["domain"] and domain and str(public) == sst["public_port"]:
-        raise ApiError(f"UDP port {public} is used by Slipstream. Only one DNS tunnel can own port 53 on one IP address: give one of them another port.")
+        raise ApiError(f"UDP port {public} is used by QUICStorm. Only one DNS tunnel can own port 53 on one IP address: give one of them another port.")
     xp = ""
     if engine == "xray":
         xp = str(body.get("xray_port", "") or "").strip()
@@ -4465,7 +4505,7 @@ def cli(argv):
     if cmd == "setup-slipstream":
         try:
             if not ss_installed():
-                print("error=slipstream-server is not installed")
+                print("error=the QUICStorm server is not installed")
                 return 1
             if not os.path.exists(SS_STORE):
                 atomic_write(SS_STORE, json.dumps(ss_load()), 0o600)
@@ -4680,6 +4720,15 @@ a { color: var(--accent); text-decoration: none; }
   color: var(--muted); font-weight: 600; cursor: pointer; transition: background .15s, color .15s;
 }
 .nav a svg { width: 18px; height: 18px; flex: none; }
+.nav a[data-page="ssh"]:not(.active) svg { color: #60a5fa; }
+.nav a[data-page="xray"]:not(.active) svg { color: #00d9ff; }
+.nav a[data-page="openvpn"]:not(.active) svg { color: #ff983d; }
+.nav a[data-page="wireguard"]:not(.active) svg { color: #ef5350; }
+.nav a[data-page="amneziawg"]:not(.active) svg { color: #ff7043; }
+.nav a[data-page="udpcustom"]:not(.active) svg { color: #ffca28; }
+.nav a[data-page="slipstream"]:not(.active) svg { color: #26c6da; }
+.nav a[data-page="ethernova"]:not(.active) svg { color: #7c4dff; }
+.nav a[data-page="slowdns"]:not(.active) svg { color: #00e69a; }
 .nav a:hover { background: var(--surface-2); color: var(--text); }
 .nav a.active { color: #fff; background: linear-gradient(135deg, var(--accent), var(--accent-2)); box-shadow: 0 6px 16px rgba(79, 140, 255, .3); }
 .sidebar-foot { margin-top: auto; padding: 0 8px; font-size: 12px; color: var(--muted); }
@@ -4976,6 +5025,15 @@ const ICONS = {
   pause: '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>',
   play: '<polygon points="6 3 20 12 6 21 6 3"/>',
   users2: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>',
+  p_ssh: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7 8l4 4-4 4"/><path d="M13 16h4"/>',
+  p_udpcustom: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7 8l4 4-4 4"/><path d="M13 16h4"/>',
+  p_quicstorm: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7 8l4 4-4 4"/><path d="M13 16h4"/>',
+  p_xray: '<path d="M12 7v4"/><path d="M5 11h14"/><path d="M5 11v5"/><path d="M19 11v5"/><circle cx="12" cy="4" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/>',
+  p_openvpn: '<path d="M12 2L21 6V12Q21 18 12 22Q3 18 3 12V6Z"/>',
+  p_wireguard: '<rect x="3" y="3" width="18" height="18" rx="3"/><polyline points="7 15 10 10 13 14 17 9"/>',
+  p_amneziawg: '<rect x="3" y="3" width="18" height="18" rx="3"/><polyline points="7 15 10 10 13 14 17 9"/>',
+  p_ethernova: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M10 6.5h4a3 3 0 0 1 3 3V14"/><path d="M14 17.5h-4a3 3 0 0 1-3-3V10"/>',
+  p_slowdns: '<circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="5" ry="10"/><line x1="2" y1="12" x2="22" y2="12"/>',
 };
 
 function icon(name) {
@@ -5211,14 +5269,15 @@ function showLogin(message) {
 
 const PAGES = {
   dashboard: { title: 'Dashboard', icon: 'dashboard', render: pageDashboard },
-  ssh: { title: 'SSH Manager', icon: 'users', render: pageSsh },
-  xray: { title: 'Xray Manager', icon: 'activity', render: pageXray },
-  openvpn: { title: 'OpenVPN Manager', icon: 'server', render: pageOvpn },
-  wireguard: { title: 'WireGuard Manager', icon: 'key', render: (r) => pageWgc(r, 'wg') },
-  amneziawg: { title: 'AmneziaWG Manager', icon: 'key', render: (r) => pageWgc(r, 'awg') },
-  udpcustom: { title: 'UDP Custom', icon: 'activity', render: pageUdpc },
-  slipstream: { title: 'Slipstream Manager', icon: 'activity', render: pageSlipstream },
-  slowdns: { title: 'SlowDNS Manager', icon: 'activity', render: pageSlowdns },
+  ssh: { title: 'SSH Manager', icon: 'p_ssh', render: pageSsh },
+  xray: { title: 'Xray Manager', icon: 'p_xray', render: pageXray },
+  openvpn: { title: 'OpenVPN Manager', icon: 'p_openvpn', render: pageOvpn },
+  wireguard: { title: 'WireGuard Manager', icon: 'p_wireguard', render: (r) => pageWgc(r, 'wg') },
+  amneziawg: { title: 'AmneziaWG Manager', icon: 'p_amneziawg', render: (r) => pageWgc(r, 'awg') },
+  udpcustom: { title: 'UDP Custom', icon: 'p_udpcustom', render: pageUdpc },
+  ethernova: { title: 'EtherNova Manager', icon: 'p_ethernova', render: (r) => pageWgc(r, 'ethernova') },
+  slipstream: { title: 'QUICStorm Manager', icon: 'p_quicstorm', render: pageSlipstream },
+  slowdns: { title: 'SlowDNS Manager', icon: 'p_slowdns', render: pageSlowdns },
   backup: { title: 'Backup & Restore', icon: 'backup', render: pageBackup },
   settings: { title: 'Settings', icon: 'settings', render: pageSettings },
 };
@@ -5356,10 +5415,11 @@ async function pageDashboard(root) {
 const STATE_TEXT = { active: 'Running', off: 'Stopped', unset: 'Not configured', missing: 'Not installed' };
 
 function protocolCards(list) {
-  const icons = { ssh: 'users', xray: 'activity', openvpn: 'server', wireguard: 'key', amneziawg: 'key', udpcustom: 'activity', slowdns: 'activity', slipstream: 'activity' };
+  const icons = { ssh: 'p_ssh', xray: 'p_xray', openvpn: 'p_openvpn', wireguard: 'p_wireguard', amneziawg: 'p_amneziawg', udpcustom: 'p_udpcustom', slowdns: 'p_slowdns', slipstream: 'p_quicstorm', ethernova: 'p_ethernova' };
+  const tints = { ssh: '#60a5fa', xray: '#00d9ff', openvpn: '#ff983d', wireguard: '#ef5350', amneziawg: '#ff7043', udpcustom: '#ffca28', slowdns: '#00e69a', slipstream: '#26c6da', ethernova: '#7c4dff' };
   return h('div', { class: 'proto-grid' }, list.map((p) =>
     h('a', { class: 'proto', href: '#/' + p.page },
-      h('div', { class: 'pico' }, icon(icons[p.key] || 'server')),
+      h('div', { class: 'pico', style: tints[p.key] ? 'color:' + tints[p.key] : '' }, icon(icons[p.key] || 'server')),
       h('div', { class: 'ptxt' }, h('h3', { text: p.label }), h('div', { class: 'psub', text: p.detail || '' }),
         h('div', { class: 'pstat' + (p.state === 'active' ? ' on' : ''), text: STATE_TEXT[p.state] || p.state })))));
 }
@@ -5405,7 +5465,7 @@ async function pageWgc(root, kind) {
   const result = h('div');
   const showConfig = (n, text) => result.replaceChildren(h('div', { class: 'card section-gap' }, cardTitle('key', `Profile: ${n}`),
     h('p', { class: 'hint', text: `Import this in the app (Settings > ${label}) or in the official ${label} app.` }), textBox(text, 14),
-    h('div', { class: 'section-gap' }, h('button', { class: 'btn btn-sm', type: 'button', onclick: () => downloadText(n + '.conf', text) }, icon('download'), 'Download .conf'))));
+    h('div', { class: 'section-gap' }, h('button', { class: 'btn btn-sm', type: 'button', onclick: () => downloadText(n + (kind === 'ethernova' ? '.txt' : '.conf'), text) }, icon('download'), kind === 'ethernova' ? 'Download .txt' : 'Download .conf'))));
   const add = h('button', { class: 'btn btn-primary', type: 'button' }, icon('plus'), 'Create client');
   add.addEventListener('click', async () => {
     add.disabled = true;
@@ -5430,10 +5490,10 @@ async function pageWgc(root, kind) {
       } }, 'Delete'))))))) : h('p', { class: 'hint', text: 'No clients yet.' }));
   renderList(d.clients);
   root.replaceChildren(
-    h('div', { class: 'card' }, h('div', { class: 'port-head' }, cardTitle('key', `${label} server`), stateBadge(d.active ? 'active' : 'off')),
-      copyRow('Server', d.host || '-'), copyRow('UDP port', String(d.port)),
-      h('p', { class: 'hint', text: 'Open this UDP port in your VPS provider firewall too. Each client gets its own key and address.' })),
-    h('div', { class: 'card section-gap' }, cardTitle('users', 'Clients'), field('New client', name), add, h('div', { class: 'section-gap' }, listBox)),
+    h('div', { class: 'card' }, h('div', { class: 'port-head' }, cardTitle(kind === 'ethernova' ? 'p_ethernova' : 'key', `${label} server`), stateBadge(d.active ? 'active' : 'off')),
+      copyRow('Server', d.host || '-'), copyRow(kind === 'ethernova' ? 'TCP port' : 'UDP port', String(d.port)),
+      h('p', { class: 'hint', text: kind === 'ethernova' ? 'Open this port in your VPS provider firewall too. Each user signs in with their own username and password.' : 'Open this UDP port in your VPS provider firewall too. Each client gets its own key and address.' })),
+    h('div', { class: 'card section-gap' }, cardTitle('users', 'Clients'), field(kind === 'ethernova' ? 'New user' : 'New client', name), add, h('div', { class: 'section-gap' }, listBox)),
     result);
 }
 
@@ -5456,8 +5516,8 @@ async function pageUdpc(root) {
 async function pageSlipstream(root) {
   const d = await api('/slipstream');
   if (!d.installed) {
-    root.replaceChildren(h('div', { class: 'card' }, cardTitle('activity', 'Slipstream Manager'),
-      h('p', { text: 'Slipstream is not installed. The installer builds it with Rust (needs about 1 GB of free RAM). Build log: /tmp/slipstream-build.log. Re-run the installer to retry.' })));
+    root.replaceChildren(h('div', { class: 'card' }, cardTitle('p_quicstorm', 'QUICStorm Manager'),
+      h('p', { text: 'QUICStorm is not installed. The installer builds it with Rust (needs about 1 GB of free RAM). Build log: /tmp/slipstream-build.log. Re-run the installer to retry.' })));
     return;
   }
   const domain = h('input', { class: 'input', placeholder: 'ns.coldplay.com (empty = off)', spellcheck: 'false', autocapitalize: 'none' });
@@ -5467,7 +5527,7 @@ async function pageSlipstream(root) {
   const save = h('button', { class: 'btn btn-primary', type: 'button' }, icon('server'), 'Apply');
   save.addEventListener('click', async () => {
     save.disabled = true;
-    try { await api('/slipstream', { method: 'POST', body: { domain: domain.value.trim(), public_port: pub.value } }); toast('Slipstream applied', 'good'); await pageSlipstream(root); }
+    try { await api('/slipstream', { method: 'POST', body: { domain: domain.value.trim(), public_port: pub.value } }); toast('QUICStorm applied', 'good'); await pageSlipstream(root); }
     catch (e) { toast(e.message, 'bad'); save.disabled = false; }
   });
   const regen = h('button', { class: 'btn btn-danger', type: 'button' }, icon('refresh'), 'New certificate');
@@ -5478,9 +5538,9 @@ async function pageSlipstream(root) {
   root.replaceChildren(
     d.enabled ? recordsCard('DNS records for ' + d.domain, { records: d.records, domain: d.domain, port: d.public_port })
       : h('div', { class: 'callout info' }, 'Enter the nameserver (a name you control, for example ns.coldplay.com), apply, then create the DNS records shown here. Clients put this same nameserver in the app.'),
-    h('div', { class: 'card section-gap' }, h('div', { class: 'port-head' }, cardTitle('activity', 'Slipstream server (QUIC over DNS)'), stateBadge(d.active ? 'active' : (d.enabled ? 'off' : 'unset'))),
-      field('Nameserver (NS)', domain, 'For example ns.coldplay.com. Clients enter this same name in the app.'), field('Public UDP port', pub, 'Resolvers use 53. SlowDNS and Slipstream cannot both own port 53 on one IP: give one of them another port and use direct mode in the app.'), save),
-    d.enabled ? h('div', { class: 'card section-gap' }, cardTitle('key', 'App settings (Settings > Slipstream)'),
+    h('div', { class: 'card section-gap' }, h('div', { class: 'port-head' }, cardTitle('p_quicstorm', 'QUICStorm server (QUIC over DNS)'), stateBadge(d.active ? 'active' : (d.enabled ? 'off' : 'unset'))),
+      field('Nameserver (NS)', domain, 'For example ns.coldplay.com. Clients enter this same name in the app.'), field('Public UDP port', pub, 'Resolvers use 53. SlowDNS and QUICStorm cannot both own port 53 on one IP: give one of them another port and use direct mode in the app.'), save),
+    d.enabled ? h('div', { class: 'card section-gap' }, cardTitle('key', 'App settings (Settings > QUICStorm)'),
       copyRow('Nameserver (NS)', d.domain), copyRow('DNS resolver', 'for example 8.8.8.8 (or ' + (d.ip || 'server IP') + ':' + d.public_port + ' with Direct to server)'),
       copyRow('Certificate SHA-256', d.fingerprint || '-'), h('p', { class: 'hint', text: 'Server certificate (paste into the app to pin the server, optional):' }), textBox(d.cert, 8),
       h('p', { class: 'hint', text: `The tunnel forwards to SSH on port ${d.ssh_port}: sign in with an SSH account.` }), h('div', { class: 'section-gap' }, regen)) : null);
@@ -6295,7 +6355,7 @@ async function pageBackup(root) {
 
   root.replaceChildren(h('div', { class: 'cards c2' },
     h('div', { class: 'card' }, cardTitle('download', 'Download backup'),
-      h('p', { class: 'muted', style: 'margin-top:0', text: 'Saves every user (password, expiry, limits, usage) and the setup of every protocol (Xray inbounds, OpenVPN, SlowDNS, Slipstream, UDP Custom, WireGuard and AmneziaWG with their keys, certificates and client profiles) in one file. Use it to move to a new server or as a safety copy.' }),
+      h('p', { class: 'muted', style: 'margin-top:0', text: 'Saves every user (password, expiry, limits, usage) and the setup of every protocol (Xray inbounds, OpenVPN, SlowDNS, QUICStorm, EtherNova, UDP Custom, WireGuard and AmneziaWG with their keys, certificates and client profiles) in one file. Use it to move to a new server or as a safety copy.' }),
       h('div', { class: 'callout' }, 'The file contains password hashes and private keys. Keep it private.'),
       h('div', { class: 'section-gap' }, dl)),
     h('div', { class: 'card' }, cardTitle('upload', 'Restore backup'),
@@ -6416,7 +6476,7 @@ else
 fi
 
 # ---------- menu ----------
-echo -e "${YELLOW}[10/18] Installing menu...${NC}"
+echo -e "${YELLOW}[10/19] Installing menu...${NC}"
 cat_uninstaller > /usr/local/bin/ws-uninstall
 chmod 700 /usr/local/bin/ws-uninstall
 
@@ -6920,7 +6980,7 @@ service_status() {
     echo
     local s
     local svcs=(ws-proxy ws-tls ssh udpgw ws-connlimit ws-panel ws-xray)
-    for s in ws-ovpn-udp ws-ovpn-tcp ws-slowdns ws-udpcustom ws-awg ws-wg ws-slipstream; do
+    for s in ws-ovpn-udp ws-ovpn-tcp ws-slowdns ws-udpcustom ws-awg ws-wg ws-slipstream ws-ethernova; do
         [[ -f /etc/systemd/system/$s.service ]] && svcs+=("$s")
     done
     for s in "${svcs[@]}"; do
@@ -7006,7 +7066,7 @@ MENU_EOF
 chmod +x /usr/local/bin/wsmenu
 
 # ---------- OpenVPN ----------
-echo -e "${YELLOW}[11/18] Installing OpenVPN...${NC}"
+echo -e "${YELLOW}[11/19] Installing OpenVPN...${NC}"
 OVPN_OK=0
 if apt-get install -y openvpn openssl iptables >/dev/null 2>&1 && command -v openvpn >/dev/null 2>&1 \
    && [[ -f /usr/local/bin/ssh-manager-panel.py ]]; then
@@ -7359,7 +7419,7 @@ else
 fi
 
 # ---------- Xray-core ----------
-echo -e "${YELLOW}[12/18] Installing Xray-core...${NC}"
+echo -e "${YELLOW}[12/19] Installing Xray-core...${NC}"
 XRAY_OK=0
 if [[ -x /usr/local/bin/xray ]]; then
     XRAY_OK=1
@@ -7375,7 +7435,7 @@ else
     rm -f /tmp/xray-install.sh
 fi
 
-echo -e "${YELLOW}[13/18] Setting up the Xray inbound manager...${NC}"
+echo -e "${YELLOW}[13/19] Setting up the Xray inbound manager...${NC}"
 XRAY_VER=""
 if [[ $XRAY_OK == 1 ]]; then
     systemctl disable --now xray >/dev/null 2>&1      # the installer's own service is not used
@@ -7419,7 +7479,7 @@ build_swap_off() {
 }
 trap build_swap_off EXIT
 
-echo -e "${YELLOW}[14/18] Installing SlowDNS (dnstt)...${NC}"
+echo -e "${YELLOW}[14/19] Installing SlowDNS (dnstt)...${NC}"
 build_swap_on
 SDNS_OK=0
 if [[ ! -x /usr/local/bin/dnstt-server && -f /usr/local/bin/ssh-manager-panel.py ]]; then
@@ -7577,7 +7637,7 @@ public_host() {
 }
 
 # ---------- UDP Custom (udp_custom server) ----------
-echo -e "${YELLOW}[15/18] Installing UDP Custom...${NC}"
+echo -e "${YELLOW}[15/19] Installing UDP Custom...${NC}"
 UDPC_OK=0
 UDPC_COMMIT=1a2fd5e331ba864d65860a4b9d65ef83122eee26
 UDPC_LISTEN=36712
@@ -7779,7 +7839,7 @@ else
 fi
 
 # ---------- AmneziaWG (amneziawg-go + amneziawg-tools) ----------
-echo -e "${YELLOW}[16/18] Installing AmneziaWG...${NC}"
+echo -e "${YELLOW}[16/19] Installing AmneziaWG...${NC}"
 AWG_OK=0
 AWG_GO_COMMIT=08fe3d33bbb116be09a6183d02609311b8b0c9e8
 AWG_TOOLS_COMMIT=ee0f0a9aa34ff0a0da4b3433b9512781cfe02843
@@ -7992,8 +8052,8 @@ else
     echo -e "${RED}  AmneziaWG could not be built (see /tmp/awg-build.log). Everything else is installed; re-run the installer to retry.${NC}"
 fi
 
-# ---------- Slipstream (QUIC over DNS) server ----------
-echo -e "${YELLOW}[17/18] Installing Slipstream (QUIC over DNS)...${NC}"
+# ---------- QUICStorm (QUIC over DNS) server ----------
+echo -e "${YELLOW}[17/19] Installing QUICStorm (QUIC over DNS)...${NC}"
 SS_OK=0
 SS_COMMIT=7de506b222c83ae97a19a618e33fe26899af1bd5
 # remove lines an earlier run of the Rust installer left in shell startup files (they pointed at a deleted temp folder)
@@ -8027,7 +8087,7 @@ if [[ -x /usr/local/bin/slipstream-server && -f /usr/local/bin/ssh-manager-panel
     [[ -s /etc/sshws/slipstream/reset-seed ]] || { openssl rand -hex 16 > /etc/sshws/slipstream/reset-seed; chmod 600 /etc/sshws/slipstream/reset-seed; }
     cat > /usr/local/bin/slipstream-nat << 'SS_NAT_EOF'
 #!/bin/bash
-# Redirects the public DNS port to the local Slipstream server - Script by Coldplay
+# Redirects the public DNS port to the local QUICStorm server - Script by Coldplay
 CHAIN=WSSLIP
 [[ -f /etc/sshws/slipstream/nat.env ]] && . /etc/sshws/slipstream/nat.env
 PUBLIC_PORT=${PUBLIC_PORT:-53}; INTERNAL_PORT=${INTERNAL_PORT:-5301}
@@ -8055,11 +8115,11 @@ SS_NAT_EOF
     chmod 755 /usr/local/bin/slipstream-nat
     cat > /usr/local/bin/slipstream-info << 'SS_INFO_EOF'
 #!/bin/bash
-# Shows what to enter in the app: Settings > Slipstream
+# Shows what to enter in the app: Settings > QUICStorm
 D=/etc/sshws/slipstream
 [[ -f $D/slipstream.env ]] && . $D/slipstream.env
 PORT=$(python3 -c 'import json;print(json.load(open("/etc/sshws/slipstream.json")).get("public_port","53"))' 2>/dev/null)
-echo "Nameserver (NS): ${SS_DOMAIN:-not set (panel > Slipstream Manager)}"
+echo "Nameserver (NS): ${SS_DOMAIN:-not set (panel > QUICStorm Manager)}"
 echo "Public UDP    : ${PORT:-53}"
 echo "Forwards to   : ${SS_TARGET:-127.0.0.1:22}"
 echo "Fingerprint   : $(openssl x509 -in $D/cert.pem -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)"
@@ -8068,9 +8128,10 @@ echo "Server certificate (paste into the app, optional but recommended):"
 cat $D/cert.pem
 SS_INFO_EOF
     chmod 755 /usr/local/bin/slipstream-info
+    ln -sf /usr/local/bin/slipstream-info /usr/local/bin/quicstorm-info
     cat > /etc/systemd/system/ws-slipstream.service << 'EOF'
 [Unit]
-Description=Slipstream server (QUIC over DNS) managed by the VPN panel
+Description=QUICStorm server (QUIC over DNS) managed by the VPN panel
 After=network-online.target ssh.service
 
 [Service]
@@ -8098,19 +8159,19 @@ EOF
     SS_INFO=$(SSH_PORT=$SSH_PORT python3 /usr/local/bin/ssh-manager-panel.py setup-slipstream 2>&1)
     if [[ $SS_INFO == *ok=1* ]]; then
         SS_OK=1
-        echo -e "  Ready. Set the nameserver (for example ns.coldplay.com) in the panel: Slipstream Manager."
+        echo -e "  Ready. Set the nameserver (for example ns.coldplay.com) in the panel: QUICStorm Manager."
     else
-        echo -e "${RED}  Slipstream setup failed: ${SS_INFO}${NC}"
+        echo -e "${RED}  QUICStorm setup failed: ${SS_INFO}${NC}"
     fi
 else
-    echo -e "${RED}  slipstream-server could not be built (see /tmp/slipstream-build.log). Everything else is installed; re-run the installer to retry.${NC}"
+    echo -e "${RED}  The QUICStorm server could not be built (see /tmp/slipstream-build.log). Everything else is installed; re-run the installer to retry.${NC}"
 fi
 
 build_swap_off
 apt-get clean >/dev/null 2>&1
 
 # ---------- WireGuard (kernel module + wireguard-tools) ----------
-echo -e "${YELLOW}[18/18] Installing WireGuard...${NC}"
+echo -e "${YELLOW}[18/19] Installing WireGuard...${NC}"
 WG_OK=0
 WG_PORT=51821
 WG_NET=10.77.77
@@ -8279,11 +8340,457 @@ else
     echo -e "${RED}  WireGuard tools could not be installed. Everything else is installed; re-run the installer to retry.${NC}"
 fi
 
+# ---------- EtherNova (VPN server with its own user accounts) ----------
+echo -e "${YELLOW}[19/19] Installing EtherNova...${NC}"
+EN_OK=0
+EN_TCP=992
+EN_UDP=1195
+EN_HOME=/opt/ethernova
+EN_VER=v4.44-9807-rtm
+EN_DATE=2025.04.16
+case "$(uname -m)" in
+    x86_64|amd64)  EN_ARCH=x64;   EN_SHA=e423e7f94a9f1f97a77b6dd425ba54505f69978964ff97843c90cc619fb70599 ;;
+    aarch64|arm64) EN_ARCH=arm64; EN_SHA=9ca568a8fc62e166370d3988c592830665a51b4d1a3874e9cb80e45c51083eae ;;
+    *)             EN_ARCH="" ;;
+esac
+en_port_free() {   # en_port_free <tcp|udp> <port>
+    if [[ $1 == tcp ]]; then ! ss -H -lnt "sport = :$2" 2>/dev/null | grep -q .; else ! ss -H -lnu "sport = :$2" 2>/dev/null | grep -q .; fi
+}
+if [[ -z $EN_ARCH ]]; then
+    echo -e "${RED}  EtherNova supports x86_64 and arm64 servers only. Everything else is installed.${NC}"
+else
+    # keep the ports of an earlier install; otherwise take the first free ones
+    if [[ -s /etc/sshws/ethernova/params.env ]]; then
+        EN_TCP=$(awk -F= '$1=="EN_TCP"{print $2}' /etc/sshws/ethernova/params.env)
+        EN_UDP=$(awk -F= '$1=="EN_UDP"{print $2}' /etc/sshws/ethernova/params.env)
+    else
+        while ! en_port_free tcp "$EN_TCP"; do EN_TCP=$((EN_TCP + 1)); done
+        while ! en_port_free udp "$EN_UDP"; do EN_UDP=$((EN_UDP + 1)); done
+    fi
+    if [[ ! -x $EN_HOME/vpnserver || ! -x $EN_HOME/vpncmd ]]; then
+        apt-get install -y gcc make libc6-dev ca-certificates curl >/dev/null 2>&1
+        EN_TMP=$(mktemp -d /var/tmp/ethernova.XXXXXX)
+        EN_FILE="softether-vpnserver-${EN_VER}-${EN_DATE}-linux-${EN_ARCH}-64bit.tar.gz"
+        if curl -fsSL -m 300 -o "$EN_TMP/en.tar.gz" "https://github.com/SoftEtherVPN/SoftEtherVPN_Stable/releases/download/${EN_VER}/${EN_FILE}" \
+           && [[ $(sha256sum "$EN_TMP/en.tar.gz" | awk '{print $1}') == "$EN_SHA" ]] \
+           && tar -xzf "$EN_TMP/en.tar.gz" -C "$EN_TMP" \
+           && mkdir -p "$EN_HOME" && cp -a "$EN_TMP/vpnserver/." "$EN_HOME/" \
+           && ( cd "$EN_HOME" && make main >/tmp/ethernova-build.log 2>&1 ); then
+            :
+        else
+            echo -e "${RED}  EtherNova could not be downloaded or prepared (see /tmp/ethernova-build.log). Everything else is installed; re-run the installer to retry.${NC}"
+            rm -rf "$EN_HOME"
+        fi
+        rm -rf "$EN_TMP"
+    fi
+    if [[ -x $EN_HOME/vpnserver && -x $EN_HOME/vpncmd ]]; then
+        id ethernova >/dev/null 2>&1 || useradd -r -M -s /usr/sbin/nologin ethernova
+        chown -R ethernova:ethernova "$EN_HOME"
+        mkdir -p /etc/sshws/ethernova
+        chmod 700 /etc/sshws/ethernova
+        cat > /usr/local/bin/ethernova-client << 'EN_CLIENT_EOF'
+#!/usr/bin/env python3
+"""EtherNova server manager - Script by Coldplay
+usage: ethernova-client add NAME [DAYS] | show NAME | list | remove NAME | passwd NAME | info | setup TCP UDP"""
+import csv, datetime, io, json, os, re, secrets, subprocess, sys, time
+
+HOME = os.environ.get("EN_HOME", "/opt/ethernova")
+DIR = os.environ.get("EN_CONF", "/etc/sshws/ethernova")
+PWFILE, USERS, PARAMS = DIR + "/admin.pw", DIR + "/users.json", DIR + "/params.env"
+HUB = "NOVA"
+NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+PASS_RE = re.compile(r"^[A-Za-z0-9._~@%^+=-]{6,64}$")
+
+
+def die(msg):
+    print("error: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def params():
+    d = {}
+    try:
+        for line in open(PARAMS):
+            if "=" in line:
+                k, v = line.strip().split("=", 1)
+                d[k] = v
+    except OSError:
+        pass
+    return d
+
+
+def write(path, text, mode=0o600):
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def vpncmd(lines, port, password=None, csv_out=False, timeout=60):
+    """Runs one command script against the local server and returns the output."""
+    os.makedirs(DIR, mode=0o700, exist_ok=True)
+    path = os.path.join(DIR, ".cmd-" + secrets.token_hex(6))
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    cmd = [HOME + "/vpncmd", "127.0.0.1:" + str(port), "/SERVER"]
+    if password:
+        cmd.append("/PASSWORD:" + password)
+    if csv_out:
+        cmd.append("/CSV")
+    cmd.append("/IN:" + path)
+    try:
+        p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, cwd=DIR)
+        out = p.stdout + p.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        die("the EtherNova server did not respond (%s)" % e)
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    if "Connection to the server failed" in out or "Access has been denied" in out:
+        die("cannot reach the EtherNova server (check: systemctl status ws-ethernova)")
+    return out
+
+
+def errors(out):
+    return [(int(m.group(1)), m.group(2).strip()) for m in re.finditer(r"Error occurred\. \(Error code: (\d+)\)\r?\n([^\r\n]*)", out)]
+
+
+def admin(lines, csv_out=False):
+    p = params()
+    return vpncmd(["Hub " + HUB] + lines, p.get("EN_TCP", "992"), open(PWFILE).read().strip(), csv_out)
+
+
+def table(out, first_col):
+    """Rows of a CSV table printed by vpncmd, as lists of fields."""
+    rows, on = [], False
+    for line in out.splitlines():
+        if line.startswith(first_col + ","):
+            on = True
+            rows.append(next(csv.reader([line])))
+            continue
+        if on:
+            if not line.strip() or line.startswith("VPN Server") or line.startswith("The command"):
+                break
+            rows.append(next(csv.reader([line])))
+    return rows
+
+
+def load_users():
+    try:
+        d = json.load(open(USERS))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def host_name():
+    for p in ("/etc/sshws/domain",):
+        try:
+            v = open(p).read().strip()
+            if v:
+                return v
+        except OSError:
+            pass
+    try:
+        return subprocess.run(["curl", "-s", "-m", "5", "ifconfig.me"], capture_output=True, text=True, timeout=8).stdout.strip() or "SERVER_IP"
+    except (OSError, subprocess.TimeoutExpired):
+        return "SERVER_IP"
+
+
+def cert_pem():
+    path = os.path.join(DIR, "en-cert.pem")
+    pw = open(PWFILE).read().strip()
+    out = ""
+    for _ in range(3):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        out = vpncmd(["ServerCertGet en-cert.pem"], params().get("EN_TCP", "992"), pw)
+        try:
+            with open(path) as f:
+                pem = f.read().strip()
+            os.remove(path)
+            if pem.startswith("-----BEGIN CERTIFICATE-----"):
+                return pem
+        except OSError:
+            pass
+        time.sleep(1)
+    die("could not read the server certificate: " + out[-120:].strip())
+
+
+def profile_text(name, password):
+    p = params()
+    lines = ["EtherNova profile (app: Settings > EtherNova)", "",
+             "Server:    " + host_name(), "TCP port:  " + p.get("EN_TCP", "992")]
+    if p.get("EN_UDP", "0") not in ("", "0"):
+        lines.append("UDP port:  " + p["EN_UDP"] + " (optional, choose UDP in the app)")
+    lines += ["Hub:       " + HUB + " (optional)", "Username:  " + name, "Password:  " + password, "",
+              "Server certificate (paste into the app):", cert_pem()]
+    return "\n".join(lines)
+
+
+def cmd_list():
+    out = admin(["UserList"], True)
+    for r in table(out, "User Name")[1:]:
+        print(r[0])
+
+
+def cmd_add(name, days="0", password=None):
+    if not NAME_RE.match(name):
+        die("name: 1-32 letters, digits, - or _")
+    if not days.isdigit() or int(days) > 3650:
+        die("days must be a number from 0 (never) to 3650")
+    password = password or secrets.token_urlsafe(9)
+    if not PASS_RE.match(password):
+        die("password: 6-64 letters, digits or . _ ~ @ % ^ + = -")
+    lines = ["UserCreate %s /GROUP:none /REALNAME:none /NOTE:none" % name,
+             "UserPasswordSet %s /PASSWORD:%s" % (name, password)]
+    lines += ["UserPolicySet %s /NAME:%s /VALUE:yes" % (name, n) for n in ("PrivacyFilter", "DHCPFilter", "DHCPNoServer", "NoBridge")]
+    if int(days):
+        when = (datetime.datetime.now() + datetime.timedelta(days=int(days))).strftime("%Y/%m/%d 00:00:00")
+        lines.append('UserExpiresSet %s /EXPIRES:"%s"' % (name, when))
+    out = admin(lines)
+    errs = errors(out)
+    if any(c == 66 for c, _ in errs):
+        die("that user already exists")
+    if errs:
+        die(errs[0][1])
+    users = load_users()
+    users[name] = {"password": password}
+    write(USERS, json.dumps(users))
+    print(profile_text(name, password))
+
+
+def cmd_show(name):
+    users = load_users()
+    if name not in users:
+        die("unknown user (its password is only known for users created with this tool)")
+    print(profile_text(name, users[name]["password"]))
+
+
+def kick(name):
+    out = admin(["SessionList"], True)
+    rows = table(out, "Session Name")
+    if len(rows) < 2 or "User Name" not in rows[0]:
+        return
+    ui = rows[0].index("User Name")
+    for r in rows[1:]:
+        if len(r) > ui and r[ui] == name and re.match(r"^[A-Za-z0-9_.-]+$", r[0]):
+            admin(["SessionDisconnect " + r[0]])
+
+
+def cmd_remove(name):
+    if not NAME_RE.match(name):
+        die("invalid name")
+    out = admin(["UserDelete " + name])
+    errs = errors(out)
+    if errs and not all(c == 29 for c, _ in errs):
+        die(errs[0][1])
+    kick(name)
+    users = load_users()
+    if users.pop(name, None) is not None:
+        write(USERS, json.dumps(users))
+    print("removed " + name)
+
+
+def cmd_passwd(name):
+    if not NAME_RE.match(name):
+        die("invalid name")
+    password = secrets.token_urlsafe(9)
+    errs = errors(admin(["UserPasswordSet %s /PASSWORD:%s" % (name, password)]))
+    if errs:
+        die(errs[0][1])
+    kick(name)
+    users = load_users()
+    users[name] = {"password": password}
+    write(USERS, json.dumps(users))
+    print(profile_text(name, password))
+
+
+def cmd_info():
+    p = params()
+    print("EtherNova server")
+    print("  Server:     " + host_name())
+    print("  TCP port:   " + p.get("EN_TCP", "?"))
+    print("  UDP port:   " + (p.get("EN_UDP", "0") if p.get("EN_UDP", "0") not in ("", "0") else "off"))
+    print("  Hub:        " + HUB + " (optional in the app)")
+    print("  Users:      ethernova-client add NAME [DAYS]   (also in the panel: EtherNova Manager)")
+    print("  Certificate (paste into the app):")
+    print(cert_pem())
+
+
+def wait_ready(port, password=None, tries=30):
+    for _ in range(tries):
+        try:
+            out = subprocess.run([HOME + "/vpncmd", "127.0.0.1:%s" % port, "/SERVER"] + (["/PASSWORD:" + password] if password else []) + ["/CMD", "ListenerList"],
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, cwd=DIR).stdout
+            if "TCP " in out:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        time.sleep(1)
+    return False
+
+
+def patch_config():
+    """Turns off the vendor's dynamic DNS, NAT traversal and web console. The server must be stopped."""
+    path = HOME + "/vpn_server.config"
+    text = open(path, "rb").read().decode("latin-1")
+    for pat in (r"(declare DDnsClient\r?\n\s*\{\r?\n\s*bool Disabled )false", r"(bool DisableNatTraversal )false", r"(bool DisableJsonRpcWebApi )false"):
+        text = re.sub(pat, r"\1true", text)
+    with open(path, "r+b") as f:
+        f.write(text.encode("latin-1"))
+        f.truncate()
+
+
+def systemctl(*args):
+    if not os.environ.get("EN_NOSYSTEMD"):
+        subprocess.run(["systemctl"] + list(args), stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+
+
+def cmd_setup(tcp, udp):
+    if not (tcp.isdigit() and 1 <= int(tcp) <= 65535 and udp.isdigit() and 0 <= int(udp) <= 65535):
+        die("usage: setup TCP_PORT UDP_PORT (0 = no UDP)")
+    os.makedirs(DIR, mode=0o700, exist_ok=True)
+    fresh = not os.path.exists(PWFILE)
+    if fresh:
+        port0, pw = "5555", secrets.token_hex(16)
+        if not wait_ready(port0):
+            die("the EtherNova server did not start")
+        out = vpncmd(["ServerPasswordSet " + pw], port0)
+        if "completed successfully" not in out:
+            die("could not set the administrator password")
+        write(PWFILE, pw + "\n")
+    else:
+        pw = open(PWFILE).read().strip()
+        port0 = params().get("EN_TCP", tcp)
+        if not wait_ready(port0, pw):
+            die("the EtherNova server did not start")
+    lines = ["ListenerCreate " + tcp]
+    lines += ["ListenerDelete " + p for p in ("443", "992", "1194") if p != tcp]
+    lines += [
+        "HubCreate %s /PASSWORD:%s" % (HUB, secrets.token_hex(12)), "HubDelete DEFAULT",
+        "OpenVpnEnable yes /PORTS:" + udp, "SstpEnable no", "VpnOverIcmpDnsEnable /ICMP:no /DNS:no", "VpnAzureSetEnable no",
+        "IPsecEnable /L2TP:no /L2TPRAW:no /ETHERIP:no /PSK:%s /DEFAULTHUB:%s" % (secrets.token_hex(8), HUB),
+        "Hub " + HUB, "SecureNatEnable",
+        "DhcpSet /START:192.168.30.10 /END:192.168.30.200 /MASK:255.255.255.0 /EXPIRE:7200 /GW:192.168.30.1 /DNS:1.1.1.1 /DNS2:8.8.8.8 /DOMAIN:none /LOG:no",
+        "NatSet /MTU:1500 /TCPTIMEOUT:7200 /UDPTIMEOUT:60 /LOG:no", "LogDisable packet", "LogDisable security"]
+    vpncmd(lines, port0, pw if not fresh else pw)
+    if fresh and tcp != port0:
+        vpncmd(["ListenerDelete " + port0, "ServerCertRegenerate " + host_name()], tcp, pw)
+    elif fresh:
+        vpncmd(["ServerCertRegenerate " + host_name()], tcp, pw)
+    write(PARAMS, "EN_TCP=%s\nEN_UDP=%s\nEN_PORT=%s\n" % (tcp, udp, tcp), 0o600)
+    if fresh and not os.environ.get("EN_NOPATCH"):
+        systemctl("stop", "ws-ethernova")
+        patch_config()
+        systemctl("start", "ws-ethernova")
+        wait_ready(tcp, pw)
+    out = vpncmd(["ListenerList"], tcp, pw)
+    if ("TCP " + tcp) not in out:
+        die("the EtherNova listener was not created")
+    print("ok=1")
+
+
+def main():
+    a = sys.argv[1:]
+    if not a:
+        print(__doc__)
+        return
+    c = a[0]
+    if c == "list":
+        cmd_list()
+    elif c == "add" and len(a) >= 2:
+        cmd_add(a[1], a[2] if len(a) > 2 else "0")
+    elif c == "show" and len(a) == 2:
+        cmd_show(a[1])
+    elif c == "remove" and len(a) == 2:
+        cmd_remove(a[1])
+    elif c == "passwd" and len(a) == 2:
+        cmd_passwd(a[1])
+    elif c == "info":
+        cmd_info()
+    elif c == "setup" and len(a) == 3:
+        cmd_setup(a[1], a[2])
+    else:
+        print(__doc__)
+        sys.exit(1)
+
+
+main()
+EN_CLIENT_EOF
+        chmod 755 /usr/local/bin/ethernova-client
+        ln -sf /usr/local/bin/ethernova-client /usr/local/bin/ethernova-info
+        # its sockets may not open new connections to this server (loopback or its own addresses): VPN users cannot reach local services
+        cat > /usr/local/bin/ethernova-guard << 'EN_GUARD_EOF'
+#!/bin/bash
+# EtherNova guard: VPN users cannot reach services on this server through it - Script by Coldplay
+U=$(id -u ethernova 2>/dev/null) || exit 0
+for m in xt_owner xt_conntrack; do modprobe "$m" 2>/dev/null; done
+for ipt in iptables ip6tables; do
+    command -v "$ipt" >/dev/null 2>&1 || continue
+    while "$ipt" -D OUTPUT -o lo -m owner --uid-owner "$U" -m conntrack --ctstate NEW -j DROP 2>/dev/null; do :; done
+    [[ ${1:-apply} == apply ]] && { "$ipt" -I OUTPUT 1 -o lo -m owner --uid-owner "$U" -m conntrack --ctstate NEW -j DROP 2>/dev/null || true; }
+done
+exit 0
+EN_GUARD_EOF
+        chmod 755 /usr/local/bin/ethernova-guard
+        cat > /etc/systemd/system/ws-ethernova.service << 'EOF'
+[Unit]
+Description=EtherNova VPN server managed by the VPN panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ethernova
+Group=ethernova
+WorkingDirectory=/opt/ethernova
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+ExecStartPre=+/bin/chown -R ethernova:ethernova /opt/ethernova
+ExecStartPre=+/bin/sh -c 'find /opt/ethernova/server_log /opt/ethernova/security_log /opt/ethernova/packet_log -type f -mtime +3 -delete 2>/dev/null; exit 0'
+ExecStart=/opt/ethernova/vpnserver execsvc
+ExecStartPost=+/usr/local/bin/ethernova-guard apply
+ExecStopPost=+/usr/local/bin/ethernova-guard clear
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+        systemctl daemon-reload
+        systemctl enable ws-ethernova >/dev/null 2>&1
+        systemctl restart ws-ethernova
+        EN_RES=$(/usr/local/bin/ethernova-client setup "$EN_TCP" "$EN_UDP" 2>&1)
+        if [[ $EN_RES == *ok=1* ]] && systemctl is-active --quiet ws-ethernova; then
+            EN_OK=1
+            echo -e "  Ready. TCP ${EN_TCP}, UDP ${EN_UDP}. Create users in the panel (EtherNova Manager) or with: ethernova-client add NAME [DAYS]"
+        else
+            echo -e "${RED}  EtherNova setup failed: ${EN_RES} (check: journalctl -u ws-ethernova). Re-run the installer to retry.${NC}"
+        fi
+    fi
+fi
+
 # open the UDP ports of the new protocols when ufw is active (the cloud firewall of your VPS provider may need them too)
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
     ufw allow "${AWG_PORT}/udp" >/dev/null 2>&1
     ufw allow "${WG_PORT}/udp" >/dev/null 2>&1
     ufw allow "${UDPC_LISTEN}/udp" >/dev/null 2>&1
+    if [[ $EN_OK == 1 ]]; then
+        ufw allow "${EN_TCP}/tcp" >/dev/null 2>&1
+        [[ $EN_UDP != 0 ]] && ufw allow "${EN_UDP}/udp" >/dev/null 2>&1
+    fi
 fi
 
 # ---------- automatic reboot every 48 hours (every service starts again at boot) ----------
@@ -8392,9 +8899,14 @@ else
     echo -e " AmneziaWG     : ${RED}not installed${NC} (see /tmp/awg-build.log, re-run the installer)"
 fi
 if [[ $SS_OK == 1 ]]; then
-    echo -e " Slipstream    : ${WHITE}ready${NC} (set the nameserver: panel > Slipstream Manager; app settings: slipstream-info)"
+    echo -e " QUICStorm     : ${WHITE}ready${NC} (set the nameserver: panel > QUICStorm Manager; app settings: quicstorm-info)"
 else
-    echo -e " Slipstream    : ${RED}not installed${NC} (see /tmp/slipstream-build.log, re-run the installer)"
+    echo -e " QUICStorm     : ${RED}not installed${NC} (see /tmp/slipstream-build.log, re-run the installer)"
+fi
+if [[ $EN_OK == 1 ]]; then
+    echo -e " EtherNova     : ${WHITE}ready${NC} (TCP ${EN_TCP}, UDP ${EN_UDP}; users: panel > EtherNova Manager or ethernova-client add NAME)"
+else
+    echo -e " EtherNova     : ${RED}not installed${NC} (see /tmp/ethernova-build.log, re-run the installer)"
 fi
 if [[ $WG_OK == 1 ]]; then
     echo -e " WireGuard     : ${WHITE}ready${NC} (UDP ${WG_PORT}; create profiles: wg-client add NAME or panel > WireGuard Manager)"
