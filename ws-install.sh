@@ -43,14 +43,14 @@ fi
 if [[ -f /etc/security/limits.d/sshws.conf ]]; then
     cp -a /etc/security/limits.d/sshws.conf "$backup/" || exit 1
 fi
-units=(ws-panel ws-xray ws-proxy ws-tls ws-connlimit ws-limit torrent-block udpgw)
+units=(ws-panel ws-xray ws-proxy ws-tls ws-connlimit ws-limit torrent-block udpgw ws-ovpn-udp ws-ovpn-tcp ws-ovpn-relay ws-ovpn-tls ws-ovpn-nat)
 for unit in "${units[@]}"; do
     [[ -f /etc/systemd/system/$unit.service ]] || continue
     systemctl stop "$unit.service" || { echo "Could not stop $unit; uninstall incomplete."; exit 1; }
     systemctl disable "$unit.service" || exit 1
 done
 # Clear rules before removing their helper scripts.
-for helper in ws-limit torrent-block; do
+for helper in ws-limit torrent-block ovpn-nat; do
     if [[ -x /usr/local/bin/$helper ]]; then
         /usr/local/bin/$helper clear || { echo "Cleanup failed: $helper"; exit 1; }
     fi
@@ -67,7 +67,7 @@ rm -f /etc/security/limits.d/sshws.conf /etc/sysctl.d/99-sshws.conf /etc/letsenc
 if [[ $(readlink /usr/local/bin/menu) == /usr/local/bin/wsmenu ]]; then
     rm -f /usr/local/bin/menu || exit 1
 fi
-rm -f /usr/local/bin/{ws-proxy.py,ws-limit,ws-connlimit,torrent-block,ssh-manager-panel.py,wsmenu} || exit 1
+rm -f /etc/pam.d/ws-ovpn /etc/sysctl.d/99-sshws-ovpn.conf /usr/local/bin/{ovpn-relay.py,ovpn-nat,ws-proxy.py,ws-limit,ws-connlimit,torrent-block,ssh-manager-panel.py,wsmenu} || exit 1
 rm -rf /usr/local/share/ssh-manager /etc/sshws || exit 1
 rm -f /usr/local/bin/ws-uninstall || exit 1
 echo "VPN Manager uninstalled. Private configuration backup: $backup"
@@ -86,7 +86,7 @@ if [[ $# -gt 0 ]]; then
 fi
 
 # ---------- packages ----------
-echo -e "${YELLOW}[1/12] Installing packages...${NC}"
+echo -e "${YELLOW}[1/13] Installing packages...${NC}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y >/dev/null 2>&1
 apt-get install -y openssh-server stunnel4 openssl curl unzip python3 python3-qrcode python3-pil iproute2 iptables procps >/dev/null 2>&1 || {
@@ -96,7 +96,7 @@ apt-get install -y openssh-server stunnel4 openssl curl unzip python3 python3-qr
 mkdir -p /etc/sshws
 
 # ---------- ports ----------
-echo -e "${YELLOW}[2/12] Ports...${NC}"
+echo -e "${YELLOW}[2/13] Ports...${NC}"
 # WebSocket ports are chosen in the panel (SSH Manager > Ports); a re-run keeps them.
 # UDPGW is installed automatically on its fixed port (127.0.0.1:7300).
 systemctl stop ws-proxy ws-tls 2>/dev/null
@@ -134,7 +134,7 @@ else
 fi
 
 # ---------- certificate (used by the TLS port) ----------
-echo -e "${YELLOW}[3/12] Preparing TLS certificate...${NC}"
+echo -e "${YELLOW}[3/13] Preparing TLS certificate...${NC}"
 PEM=/etc/sshws/ssh-ws.pem
 CERT_TYPE="self-signed"
 LE_DIR="/etc/letsencrypt/live/${DOMAIN}"
@@ -192,7 +192,7 @@ if [[ $CERT_TYPE == "self-signed" ]]; then
 fi
 
 # ---------- sshd ----------
-echo -e "${YELLOW}[4/12] Configuring SSH...${NC}"
+echo -e "${YELLOW}[4/13] Configuring SSH...${NC}"
 # make sure password login is on (also in drop-in files)
 sed -i 's/^\s*PasswordAuthentication\s.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
 sed -i 's/^\s*PasswordAuthentication\s.*/PasswordAuthentication yes/' /etc/ssh/sshd_config.d/*.conf 2>/dev/null
@@ -204,7 +204,7 @@ grep -q '^UsePAM' /etc/ssh/sshd_config || sed -i '1i UsePAM yes' /etc/ssh/sshd_c
 touch /etc/sshws/users.db /etc/security/limits.d/sshws.conf
 
 # ---------- speed tuning ----------
-echo -e "${YELLOW}[5/12] Applying speed tuning (BBR, TCP buffers, SSH)...${NC}"
+echo -e "${YELLOW}[5/13] Applying speed tuning (BBR, TCP buffers, SSH)...${NC}"
 modprobe tcp_bbr 2>/dev/null
 echo tcp_bbr > /etc/modules-load.d/bbr.conf
 cat > /etc/sysctl.d/99-sshws.conf << 'EOF'
@@ -233,7 +233,7 @@ SSH_PORT=$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}')
 SSH_PORT=${SSH_PORT:-22}
 
 # ---------- udpgw ----------
-echo -e "${YELLOW}[6/12] Installing udpgw...${NC}"
+echo -e "${YELLOW}[6/13] Installing udpgw...${NC}"
 UDPGW_BIN=$(command -v badvpn-udpgw)
 
 build_udpgw() {
@@ -298,7 +298,7 @@ else
 fi
 
 # ---------- websocket proxy ----------
-echo -e "${YELLOW}[7/12] Installing the WebSocket proxy...${NC}"
+echo -e "${YELLOW}[7/13] Installing the WebSocket proxy...${NC}"
 cat > /usr/local/bin/ws-proxy.py << 'PY_EOF'
 #!/usr/bin/env python3
 # SSH WebSocket proxy - Script by Coldplay
@@ -499,7 +499,7 @@ systemctl daemon-reload
 systemctl disable ws-proxy ws-tls >/dev/null 2>&1   # the panel switches them on when a port is chosen
 
 # ---------- speed-limit helper ----------
-echo -e "${YELLOW}[8/12] Installing per-user limits and torrent blocking...${NC}"
+echo -e "${YELLOW}[8/13] Installing per-user limits and torrent blocking...${NC}"
 cat > /usr/local/bin/ws-limit << 'LIMIT_EOF'
 #!/bin/bash
 # Per-user speed limits for SSH tunnels - Script by Coldplay
@@ -921,7 +921,7 @@ systemctl disable rpcbind.service rpcbind.socket >/dev/null 2>&1
 systemctl mask rpcbind.service rpcbind.socket >/dev/null 2>&1
 
 # ---------- web panel ----------
-echo -e "${YELLOW}[9/12] Installing the SSH Manager web panel...${NC}"
+echo -e "${YELLOW}[9/13] Installing the SSH Manager web panel...${NC}"
 PANEL_OK=0
 PANEL_PASS=""
 if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)' 2>/dev/null; then
@@ -1406,6 +1406,12 @@ class Tracker(threading.Thread):
                 enforce_policies()
             except Exception as e:
                 log(f"policy problem: {e}")
+            if time.time() - getattr(self, "ovpn_last", 0) >= 5:
+                self.ovpn_last = time.time()
+                try:
+                    ovpn_tick()
+                except Exception as e:
+                    log(f"openvpn sampling problem: {e}")
             if self.dirty and time.time() - self.last_save >= 5:
                 self.save()
             time.sleep(1)
@@ -1455,7 +1461,7 @@ class Tracker(threading.Thread):
     def get(self, name):
         with self.lock:
             t = self.totals.get(name, {"up": 0, "down": 0})
-            return t["up"], t["down"], self.online.get(name, 0)
+            return t["up"], t["down"], self.online.get(name, 0) + OVPN_LIVE["online"].get(name, 0)
 
     def reset(self, name):
         with self.lock:
@@ -1823,6 +1829,9 @@ def validate_ports(body):
     conf = CONF or load_conf() or {}
     reserved = {str(conf.get("port", "")): "the panel", str(SSH_PORT): "OpenSSH", str(INTERNAL_WS): "the internal WebSocket link",
                 str(UDPGW_DEFAULT): "UDPGW"}
+    for k, v in ovpn_ports().items():
+        if k != "udp":
+            reserved[v] = OVPN_LABELS[k]
     for k, v in new.items():
         if not v or k == "udpgw":
             continue
@@ -2412,6 +2421,9 @@ def xray_check_port(store, port, self_id=None):
     for k, v in ports_current().items():
         if v:
             reserved[v] = PORT_LABELS[k]
+    for k, v in ovpn_ports().items():
+        if k != "udp":
+            reserved[v] = OVPN_LABELS[k]
     if str(port) in reserved:
         raise ApiError(f"Port {port} is used by {reserved[str(port)]}")
     for o in store["inbounds"]:
@@ -2908,6 +2920,435 @@ def change_credentials(conf, body):
     return updated
 
 
+# ------------------------------------------------------------------ OpenVPN (native openvpn + PAM, same accounts as SSH)
+OVPN_DIR = os.path.join(SSHWS_DIR, "ovpn")
+OVPN_STORE = os.path.join(SSHWS_DIR, "ovpn.json")
+OVPN_PORT_KEYS = ("udp", "tcp", "relay", "tls")
+OVPN_LABELS = {"udp": "OpenVPN UDP", "tcp": "OpenVPN TCP", "relay": "HTTP relay (payload / proxy / WebSocket)",
+               "tls": "TLS front (SSL / TLS proxy / Secure WebSocket / SNI)"}
+OVPN_INT_TCP = 10195          # OpenVPN TCP daemon when it is only reached through the relay
+OVPN_INT_RELAY = 10194        # relay <- TLS front
+OVPN_NETS = {"udp": "10.8.0.0", "tcp": "10.9.0.0"}
+OVPN_SOCK = {"udp": "/run/ws-ovpn-udp.sock", "tcp": "/run/ws-ovpn-tcp.sock"}
+OVPN_UNITS = {"udp": "ws-ovpn-udp", "tcp": "ws-ovpn-tcp", "relay": "ws-ovpn-relay", "tls": "ws-ovpn-tls"}
+OVPN_LOCK = threading.RLock()
+OVPN_LIVE = {"sessions": [], "online": {}}
+OVPN_SEEN = {}
+
+
+def ovpn_installed():
+    return os.path.exists("/etc/systemd/system/ws-ovpn-tcp.service") and os.path.exists(os.path.join(OVPN_DIR, "ca.crt"))
+
+
+def ovpn_load():
+    try:
+        with open(OVPN_STORE) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    ports = d.get("ports") if isinstance(d.get("ports"), dict) else {}
+    return {"ports": {k: str(ports.get(k, "") or "") for k in OVPN_PORT_KEYS},
+            "sni": [s for s in d.get("sni", []) if isinstance(s, dict) and HOST_RE.match(str(s.get("name", "")))],
+            "dns": [x for x in d.get("dns", ["1.1.1.1", "8.8.8.8"]) if re.match(r"^[0-9.]{7,15}$", str(x))] or ["1.1.1.1", "8.8.8.8"]}
+
+
+def ovpn_save(st):
+    atomic_write(OVPN_STORE, json.dumps(st, indent=2), 0o600)
+
+
+def ovpn_ports():
+    return {k: v for k, v in ovpn_load()["ports"].items() if v}
+
+
+def ovpn_plugin():
+    for base in ("/usr/lib/openvpn", "/usr/lib/x86_64-linux-gnu/openvpn", "/usr/lib/aarch64-linux-gnu/openvpn", "/usr/lib64/openvpn"):
+        for root, _d, files in os.walk(base):
+            if "openvpn-plugin-auth-pam.so" in files:
+                return os.path.join(root, "openvpn-plugin-auth-pam.so")
+    return None
+
+
+def ovpn_group():
+    import grp
+    for g in ("nogroup", "nobody"):
+        try:
+            grp.getgrnam(g)
+            return g
+        except KeyError:
+            pass
+    return "nobody"
+
+
+def ovpn_setup_pki():
+    """Creates the CA, the server certificate and the tls-crypt key once. Re-running keeps them."""
+    os.makedirs(os.path.join(OVPN_DIR, "sni"), mode=0o700, exist_ok=True)
+    os.chmod(OVPN_DIR, 0o700)
+    p = lambda n: os.path.join(OVPN_DIR, n)
+    if not os.path.exists(p("ca.crt")):
+        for cmd in (
+            ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650", "-subj", "/CN=VPN-CA",
+             "-keyout", p("ca.key"), "-out", p("ca.crt")],
+            ["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=vpn-server", "-keyout", p("server.key"), "-out", p("server.csr")],
+        ):
+            rc, out = run(cmd, timeout=120)
+            if rc != 0:
+                raise ApiError("openssl failed: " + out, 500)
+        ext = "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyEncipherment\n"
+        atomic_write(p("ext.cnf"), ext, 0o600)
+        rc, out = run(["openssl", "x509", "-req", "-in", p("server.csr"), "-CA", p("ca.crt"), "-CAkey", p("ca.key"),
+                       "-CAcreateserial", "-days", "3650", "-extfile", p("ext.cnf"), "-out", p("server.crt")], timeout=60)
+        if rc != 0:
+            raise ApiError("openssl failed: " + out, 500)
+    if not os.path.exists(p("tc.key")):
+        rc, out = run(["openvpn", "--genkey", "tls-crypt", p("tc.key")], timeout=30)
+        if rc != 0:
+            rc, out = run(["openvpn", "--genkey", "--secret", p("tc.key")], timeout=30)
+        if rc != 0:
+            raise ApiError("could not create the tls-crypt key: " + out, 500)
+    for n in ("ca.key", "server.key", "tc.key"):
+        os.chmod(p(n), 0o600)
+    # the daemons run as nobody and re-read nothing after start, but persist-key needs them readable at start (root)
+
+
+def ovpn_conf(proto, st):
+    p = lambda n: os.path.join(OVPN_DIR, n)
+    ports = st["ports"]
+    if proto == "udp":
+        port, local, kind = ports["udp"], "0.0.0.0", "udp"
+    else:
+        public = ports["tcp"]
+        port, local, kind = (public, "0.0.0.0", "tcp-server") if public else (str(OVPN_INT_TCP), "127.0.0.1", "tcp-server")
+    lines = [
+        f"port {port}", f"proto {kind}", f"local {local}", "dev tun", f"server {OVPN_NETS[proto]} 255.255.255.0", "topology subnet",
+        f"ca {p('ca.crt')}", f"cert {p('server.crt')}", f"key {p('server.key')}", "dh none", f"tls-crypt {p('tc.key')}",
+        "tls-version-min 1.2", "verify-client-cert none", "username-as-common-name", "duplicate-cn",
+        f"plugin {ovpn_plugin()} ws-ovpn", "cipher AES-256-GCM", "ncp-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305", "auth SHA256",
+        "keepalive 10 60", "reneg-sec 0", "max-clients 1000",
+        'push "redirect-gateway def1 bypass-dhcp"',
+    ] + [f'push "dhcp-option DNS {d}"' for d in st["dns"]] + [
+        "user nobody", f"group {ovpn_group()}", "persist-key", "persist-tun", f"management {OVPN_SOCK[proto]} unix", "verb 3",
+    ]
+    lines += ["explicit-exit-notify 1"] if proto == "udp" else ["tcp-nodelay"]
+    return "\n".join(lines) + "\n"
+
+
+def ovpn_stunnel(st):
+    pem = PEM_FILE
+    out = ["foreground = yes", "client = no", "socket = a:SO_REUSEADDR=1", "socket = l:TCP_NODELAY=1", "socket = r:TCP_NODELAY=1", "",
+           "[ovpn-tls]", f"accept = {st['ports']['tls'] or 443}", f"connect = 127.0.0.1:{OVPN_INT_RELAY}", f"cert = {pem}"]
+    for i, s in enumerate(st["sni"]):
+        out += ["", f"[ovpn-sni-{i}]", f"sni = ovpn-tls:{s['name']}", f"connect = 127.0.0.1:{OVPN_INT_RELAY}",
+                f"cert = {os.path.join(OVPN_DIR, 'sni', s['file'])}"]
+    return "\n".join(out) + "\n"
+
+
+def ovpn_ufw(old, new):
+    if not ufw_active():
+        return
+    spec = lambda d: {(v, "udp" if k == "udp" else "tcp") for k, v in d.items() if v}
+    o, n = spec(old), spec(new)
+    for v, pr in o - n:
+        run(["ufw", "delete", "allow", f"{v}/{pr}"], timeout=15)
+    for v, pr in n - o:
+        run(["ufw", "allow", f"{v}/{pr}"], timeout=15)
+
+
+def ovpn_apply(st=None, old_ports=None):
+    with OVPN_LOCK:
+        if not ovpn_installed():
+            raise ApiError("OpenVPN is not installed. Re-run the installer.")
+        cur = ovpn_load()
+        st = st or cur
+        p = lambda n: os.path.join(OVPN_DIR, n)
+        ports = st["ports"]
+        if not ovpn_plugin():
+            raise ApiError("The OpenVPN PAM plugin was not found (apt install openvpn).", 500)
+        want_tcp = bool(ports["tcp"] or ports["relay"] or ports["tls"])
+        want_relay = bool(ports["relay"] or ports["tls"])
+        atomic_write(p("udp.conf"), ovpn_conf("udp", st), 0o600)
+        atomic_write(p("tcp.conf"), ovpn_conf("tcp", st), 0o600)
+        atomic_write(p("relay.env"), f"OVPN_RELAY_PORT={ports['relay'] or 0}\nOVPN_RELAY_INTERNAL={OVPN_INT_RELAY}\n"
+                     f"OVPN_TCP_PORT={ports['tcp'] or OVPN_INT_TCP}\n", 0o644)
+        atomic_write(p("stunnel.conf"), ovpn_stunnel(st), 0o600)
+        ovpn_save(st)
+        run(["systemctl", "daemon-reload"], timeout=20)
+        plan = (("tcp", want_tcp), ("relay", want_relay), ("tls", bool(ports["tls"])), ("udp", bool(ports["udp"])))
+        for key, on in plan:
+            unit = OVPN_UNITS[key]
+            if on:
+                run(["systemctl", "enable", unit], timeout=20)
+                run(["systemctl", "restart", unit], timeout=40)
+            else:
+                run(["systemctl", "disable", "--now", unit], timeout=30)
+        if any(ports.values()):
+            run(["systemctl", "enable", "--now", "ws-ovpn-nat"], timeout=30)
+            run(["systemctl", "restart", "ws-ovpn-nat"], timeout=30)
+        else:
+            run(["systemctl", "disable", "--now", "ws-ovpn-nat"], timeout=30)
+        ovpn_ufw({k: v for k, v in (old_ports if old_ports is not None else cur["ports"]).items()}, ports)
+        log("openvpn applied: " + ", ".join(f"{k}={v or 'off'}" for k, v in ports.items()))
+
+
+def ovpn_validate(body):
+    conf = CONF or load_conf() or {}
+    new = {}
+    for k in OVPN_PORT_KEYS:
+        raw = str(body.get(k, "") or "").strip()
+        if not raw:
+            new[k] = ""
+            continue
+        if not raw.isdigit() or not 1 <= int(raw) <= 65535:
+            raise ApiError(f"{OVPN_LABELS[k]} port must be a number from 1 to 65535")
+        new[k] = str(int(raw))
+    tcp_like = [new[k] for k in ("tcp", "relay", "tls") if new[k]]
+    if len(tcp_like) != len(set(tcp_like)):
+        raise ApiError("TCP, relay and TLS each need their own port")
+    if new["tls"] and not os.path.exists(PEM_FILE):
+        raise ApiError("No TLS certificate was found. Re-run the installer to create one.")
+    reserved = {str(conf.get("port", "")): "the panel", str(SSH_PORT): "OpenSSH", str(INTERNAL_WS): "the internal WebSocket link",
+                str(XRAY_API_PORT): "the Xray API", str(OVPN_INT_TCP): "the internal OpenVPN link", str(OVPN_INT_RELAY): "the internal relay link",
+                str(UDPGW_DEFAULT): "UDPGW"}
+    for k, v in ports_current().items():
+        if v:
+            reserved[v] = PORT_LABELS[k]
+    for ib in xray_load()["inbounds"]:
+        reserved[str(ib["port"])] = "an Xray inbound"
+    owned = ovpn_ports()
+    for k, v in new.items():
+        if not v:
+            continue
+        tcp = k != "udp"
+        if tcp and v in reserved:
+            raise ApiError(f"Port {v} is used by {reserved[v]}")
+        if tcp and owned.get(k) != v and not port_bindable(int(v)):
+            raise ApiError(f"Port {v} is already in use by another service")
+        if not tcp and owned.get(k) != v:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                try:
+                    s.bind(("0.0.0.0", int(v)))
+                except OSError:
+                    raise ApiError(f"UDP port {v} is already in use by another service")
+    return new
+
+
+def ovpn_set_ports(body):
+    with OVPN_LOCK:
+        st = ovpn_load()
+        old = dict(st["ports"])
+        st["ports"] = ovpn_validate(body)
+        ovpn_apply(st, old)
+
+
+def ovpn_add_sni(body):
+    name = str(body.get("name", "")).strip().lower()
+    if not name or not re.match(r"^([a-z0-9*]([a-z0-9-]*[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]*[a-z0-9])?$", name) or len(name) > 200:
+        raise ApiError("Enter a valid server name, for example cdn.example.com")
+    with OVPN_LOCK:
+        st = ovpn_load()
+        if any(s["name"] == name for s in st["sni"]):
+            raise ApiError("That server name is already configured")
+        fname = re.sub(r"[^a-z0-9.-]", "_", name) + ".pem"
+        path = os.path.join(OVPN_DIR, "sni", fname)
+        cert, key = str(body.get("cert", "")).strip(), str(body.get("key", "")).strip()
+        if cert or key:
+            if "BEGIN CERTIFICATE" not in cert or "PRIVATE KEY" not in key or len(cert) > 60000 or len(key) > 20000:
+                raise ApiError("Paste both the certificate (full chain) and the private key in PEM format")
+            atomic_write(path, key + "\n" + cert + "\n", 0o600)
+            rc, out = run(["openssl", "x509", "-noout", "-in", path], timeout=10)
+            if rc != 0:
+                os.remove(path)
+                raise ApiError("That certificate could not be read")
+            source = "uploaded"
+        else:
+            tk, tc = path + ".key", path + ".crt"
+            rc, out = run(["openssl", "req", "-new", "-x509", "-days", "3650", "-nodes", "-subj", f"/CN={name}",
+                           "-addext", f"subjectAltName=DNS:{name}", "-keyout", tk, "-out", tc], timeout=60)
+            if rc != 0:
+                raise ApiError("Could not create a certificate: " + out, 500)
+            atomic_write(path, read_text(tk) + "\n" + read_text(tc) + "\n", 0o600)
+            os.remove(tk)
+            os.remove(tc)
+            source = "self-signed"
+        st["sni"].append({"name": name, "file": fname, "source": source})
+        ovpn_save(st)
+        if st["ports"]["tls"]:
+            ovpn_apply(st)
+
+
+def ovpn_delete_sni(body):
+    name = str(body.get("name", "")).strip().lower()
+    with OVPN_LOCK:
+        st = ovpn_load()
+        gone = [s for s in st["sni"] if s["name"] == name]
+        if not gone:
+            raise ApiError("Unknown server name", 404)
+        st["sni"] = [s for s in st["sni"] if s["name"] != name]
+        for s in gone:
+            try:
+                os.remove(os.path.join(OVPN_DIR, "sni", s.get("file", "")))
+            except OSError:
+                pass
+        ovpn_save(st)
+        if st["ports"]["tls"]:
+            ovpn_apply(st)
+
+
+OVPN_METHODS = [
+    ("tcp", "OpenVPN TCP", "tcp", "Standard OpenVPN TCP server."),
+    ("udp", "OpenVPN UDP", "udp", "Standard OpenVPN UDP server."),
+    ("payload", "OpenVPN + Payload", "relay", "Client app sends the payload to the relay port; the relay answers and tunnels to OpenVPN."),
+    ("http_proxy", "OpenVPN + HTTP Proxy", "relay", "Use the relay as the HTTP proxy (CONNECT). Only OpenVPN is reachable through it."),
+    ("tls_proxy", "OpenVPN + TLS Proxy", "tls", "HTTP proxy / payload inside TLS."),
+    ("ssl", "OpenVPN + TLS/SSL", "tls", "TLS wrapper (stunnel). Raw OpenVPN inside TLS."),
+    ("ws", "OpenVPN + WebSocket", "relay", "WebSocket-to-TCP bridge (HTTP Upgrade, plain or framed)."),
+    ("wss", "OpenVPN + Secure WebSocket", "tls", "WebSocket-to-TCP bridge inside TLS."),
+    ("smart", "OpenVPN + Smart Payload", "relay", "Payload-aware relay: extra requests and padding before OpenVPN are dropped."),
+    ("sni", "Custom SNI", "tls", "TLS front with a certificate per server name; set the same name as SNI in the app."),
+]
+
+
+def ovpn_payload(mid, host):
+    crlf = "[crlf]"
+    if mid in ("ws", "wss"):
+        return f"GET / HTTP/1.1{crlf}Host: {host}{crlf}Upgrade: websocket{crlf}Connection: Upgrade{crlf}{crlf}"
+    if mid == "smart":
+        return f"GET / HTTP/1.1{crlf}Host: {host}{crlf}Upgrade: websocket{crlf}{crlf}[split]GET / HTTP/1.1{crlf}Host: {host}{crlf}{crlf}"
+    if mid in ("payload", "tls_proxy"):
+        return f"GET / HTTP/1.1{crlf}Host: {host}{crlf}Connection: Keep-Alive{crlf}{crlf}"
+    if mid == "http_proxy":
+        return f"CONNECT {host}:443 HTTP/1.1{crlf}Host: {host}{crlf}{crlf}"
+    return ""
+
+
+def ovpn_overview():
+    installed = ovpn_installed()
+    st = ovpn_load()
+    info = panel_info()
+    host = info["host"]
+    active = {k: bool(st["ports"][k]) and run(["systemctl", "is-active", OVPN_UNITS[k]], timeout=5)[1] == "active" for k in OVPN_PORT_KEYS}
+    methods = []
+    for mid, title, pk, desc in OVPN_METHODS:
+        port = st["ports"].get(pk, "")
+        methods.append({"id": mid, "title": title, "desc": desc, "port": port, "on": bool(port) and active[pk],
+                        "payload": ovpn_payload(mid, host), "tls": pk == "tls",
+                        "sni": [s["name"] for s in st["sni"]] if mid == "sni" else ([host] if pk == "tls" and host else [])})
+    return {"ok": True, "installed": installed, "host": host, "ports": st["ports"], "active": active, "labels": OVPN_LABELS,
+            "methods": methods, "sni": [{"name": s["name"], "source": s.get("source", "")} for s in st["sni"]], "dns": st["dns"],
+            "sessions": OVPN_LIVE["sessions"], "plugin": bool(ovpn_plugin()), "has_cert": os.path.exists(PEM_FILE)}
+
+
+def ovpn_profile(mid):
+    st = ovpn_load()
+    host = panel_info()["host"]
+    meta = next((m for m in OVPN_METHODS if m[0] == mid), None)
+    if not meta or not ovpn_installed():
+        raise ApiError("Unknown connection method", 404)
+    port = st["ports"].get(meta[2], "")
+    if not port:
+        raise ApiError(f"{meta[1]} is off. Choose a port first.")
+    proto = "udp" if mid == "udp" else "tcp"
+    lines = ["client", "dev tun", f"proto {proto}", f"remote {host} {port}", "nobind", "resolv-retry infinite", "persist-key", "persist-tun",
+             "auth-user-pass", "setenv CLIENT_CERT 0", "remote-cert-tls server", "cipher AES-256-GCM", "auth SHA256", "reneg-sec 0",
+             "verb 3"]
+    if proto == "udp":
+        lines.append("explicit-exit-notify 1")
+    if mid == "http_proxy":
+        lines.append(f"http-proxy {host} {port}")
+    if mid in ("payload", "http_proxy", "tls_proxy", "ws", "wss", "smart"):
+        lines.append("# Payload for the app (HTTP Injector / HTTP Custom style): " + ovpn_payload(mid, host))
+    if meta[2] == "tls":
+        lines.append("# SNI for the app: " + ", ".join(s["name"] for s in st["sni"]) if mid == "sni" and st["sni"] else f"# SNI for the app: {host}")
+    body = "\n".join(lines) + "\n"
+    body += "<ca>\n" + read_text(os.path.join(OVPN_DIR, "ca.crt")) + "\n</ca>\n"
+    body += "<tls-crypt>\n" + read_text(os.path.join(OVPN_DIR, "tc.key")) + "\n</tls-crypt>\n"
+    return {"ok": True, "filename": f"{mid}-{host}.ovpn", "text": body}
+
+
+def ovpn_mgmt(proto, cmds, wait_end):
+    """Talk to one daemon's management socket. Returns the output of the last command."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(3)
+    try:
+        s.connect(OVPN_SOCK[proto])
+        buf = b""
+        out = ""
+        for c in cmds:
+            s.sendall(c.encode() + b"\n")
+            buf = b""
+            while True:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+                text = buf.decode(errors="replace")
+                if (wait_end and "\nEND" in text) or re.search(r"^(SUCCESS|ERROR):", text, re.M):
+                    break
+            out = buf.decode(errors="replace")
+        s.sendall(b"quit\n")
+        return out
+    finally:
+        s.close()
+
+
+def ovpn_tick():
+    """Every few seconds: read sessions, add their traffic to the users' totals, drop sessions that must not continue."""
+    if not ovpn_installed():
+        return
+    sessions, online = [], collections.Counter()
+    users = read_users()
+    for proto in ("udp", "tcp"):
+        if not os.path.exists(OVPN_SOCK[proto]):
+            continue
+        try:
+            text = ovpn_mgmt(proto, ["status 2"], True)
+        except OSError:
+            continue
+        for line in text.splitlines():
+            f = line.split(",")
+            if len(f) < 12 or f[0] != "CLIENT_LIST":
+                continue
+            name, real, rx, tx, since, cid = f[1], f[2], int(f[5] or 0), int(f[6] or 0), int(f[8] or 0), f[10]
+            if name not in users:
+                try:
+                    ovpn_mgmt(proto, [f"client-kill {cid}"], False)
+                except OSError:
+                    pass
+                continue
+            key = (proto, cid, since)
+            prev = OVPN_SEEN.get(key)
+            d_rx, d_tx = ((rx, tx) if OVPN_LIVE.get("init") else (0, 0)) if prev is None else (max(0, rx - prev[0]), max(0, tx - prev[1]))
+            OVPN_SEEN[key] = (rx, tx)
+            if d_rx or d_tx:
+                with TRACKER.lock:
+                    t = TRACKER.totals.setdefault(name, {"up": 0, "down": 0})
+                    t["up"] += d_rx
+                    t["down"] += d_tx
+                    TRACKER.dirty = True
+            online[name] += 1
+            sessions.append({"user": name, "ip": real.rsplit(":", 1)[0], "proto": proto, "since": since, "rx": rx, "tx": tx, "cid": cid})
+    live = {(s["proto"], s["cid"], s["since"]) for s in sessions}
+    for k in [k for k in OVPN_SEEN if k not in live]:
+        del OVPN_SEEN[k]
+    # blocked (paused / over quota) users and users over their connection limit
+    by_user = collections.defaultdict(list)
+    for s in sessions:
+        by_user[s["user"]].append(s)
+    for name, ss in by_user.items():
+        victims = []
+        if blocked_reason(name):
+            victims = ss
+        elif len(ss) > users[name]["max"]:
+            victims = sorted(ss, key=lambda s: s["since"], reverse=True)[:len(ss) - users[name]["max"]]
+        for s in victims:
+            try:
+                ovpn_mgmt(s["proto"], [f"client-kill {s['cid']}"], False)
+            except OSError:
+                pass
+    OVPN_LIVE["init"] = True
+    OVPN_LIVE["sessions"] = sessions
+    OVPN_LIVE["online"] = dict(online)
+
+
 # --------------------------------------------------------------------------- HTTP
 
 CONF = load_conf() or {}
@@ -3093,6 +3534,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_reply({"ok": True, **ports_info()})
             if rel == "/xray":
                 return self.json_reply(xray_overview())
+            if rel == "/ovpn":
+                return self.json_reply(ovpn_overview())
             if rel == "/backup":
                 stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M")
                 body = json.dumps(make_backup(), indent=2).encode()
@@ -3134,6 +3577,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_reply({"ok": True, "relogin": True})
             if rel == "/xray/install":
                 return self.json_reply(xray_start_install())
+            if rel == "/ovpn/ports":
+                ovpn_set_ports(self.read_json())
+                return self.json_reply(ovpn_overview())
+            if rel == "/ovpn/profile":
+                return self.json_reply(ovpn_profile(str(self.read_json().get("method", ""))))
+            if rel == "/ovpn/sni":
+                ovpn_add_sni(self.read_json())
+                return self.json_reply(ovpn_overview())
+            if rel == "/ovpn/sni/delete":
+                ovpn_delete_sni(self.read_json())
+                return self.json_reply(ovpn_overview())
             if rel == "/xray/inbounds":
                 return self.json_reply(xray_add_inbound(self.read_json()))
             m = re.match(r"^/xray/inbounds/(\d+)/(update|delete|toggle|reset-usage|clients)$", rel)
@@ -3244,6 +3698,17 @@ def cli(argv):
                 print("error=" + e.message)
                 return 1
         print("version=" + xray_version())
+        return 0
+    if cmd == "setup-ovpn":
+        try:
+            ovpn_setup_pki()
+            if not os.path.exists(OVPN_STORE):
+                ovpn_save(ovpn_load())
+            ovpn_apply()
+        except ApiError as e:
+            print("error=" + e.message)
+            return 1
+        print("ok=1")
         return 0
     if cmd == "install-xray":
         return 0 if xray_install_run(lambda s: print(s, flush=True)) else 1
@@ -3961,7 +4426,7 @@ const PAGES = {
   dashboard: { title: 'Dashboard', icon: 'dashboard', render: pageDashboard },
   ssh: { title: 'SSH Manager', icon: 'users', render: pageSsh },
   xray: { title: 'Xray Manager', icon: 'activity', render: pageXray },
-  openvpn: { title: 'OpenVPN Manager', icon: 'server', render: (r) => pagePlanned(r, 'openvpn') },
+  openvpn: { title: 'OpenVPN Manager', icon: 'server', render: pageOvpn },
   wireguard: { title: 'WireGuard Manager', icon: 'key', render: (r) => pagePlanned(r, 'wireguard') },
   slowdns: { title: 'SlowDNS Manager', icon: 'activity', render: (r) => pagePlanned(r, 'slowdns') },
   backup: { title: 'Backup & Restore', icon: 'backup', render: pageBackup },
@@ -4096,7 +4561,7 @@ async function pageDashboard(root) {
 const PROTOCOLS = [
   ['ssh', 'SSH Manager', 'Accounts · WS · WSS · TLS', 'Management available', 'users', true],
   ['xray', 'Xray Manager', 'VLESS · VMess · Trojan · Shadowsocks', 'Native Xray-core inbounds', 'activity', true],
-  ['openvpn', 'OpenVPN Manager', 'TCP · UDP · certificates', 'Planned · not integrated', 'server', false],
+  ['openvpn', 'OpenVPN Manager', 'TCP · UDP · Payload · Proxy · TLS · WS · SNI', 'Native OpenVPN + relay', 'server', true],
   ['wireguard', 'WireGuard Manager', 'Direct UDP · WS · WSS · SSH', 'Planned · not integrated', 'key', false],
   ['slowdns', 'SlowDNS Manager', 'DNS tunnel', 'Planned · not integrated', 'activity', false],
 ];
@@ -4463,6 +4928,102 @@ async function pagePorts(root) {
     h('div', { class: 'section-gap' }, save),
     h('div', { class: 'card section-gap' }, cardTitle('server', 'Fixed ports'), fixed.root,
       h('p', { class: 'hint', text: 'Applying restarts the changed services, so connected users reconnect. If WebSocket is off but WebSocket (TLS) is on, the proxy listens on the internal link only.' })));
+}
+
+/* ------------------------------------------------------------------ OpenVPN */
+
+async function pageOvpn(root) {
+  const d = await api('/ovpn');
+  if (!d.installed || !d.plugin) {
+    root.replaceChildren(h('div', { class: 'card' }, cardTitle('server', 'OpenVPN Manager'),
+      h('p', { text: d.installed ? 'The OpenVPN PAM plugin is missing. Run: apt install openvpn, then re-run the installer.' : 'OpenVPN is not installed. Re-run the installer to set it up.' })));
+    return;
+  }
+  const inputs = {};
+  const QUICK = { udp: [1194, 53, 443], tcp: [1194, 8443], relay: [80, 8080, 2052], tls: [443, 8443, 2053] };
+  const status = (on) => h('span', { class: 'badge ' + (on ? 'good' : 'off') }, h('span', { class: 'dot ' + (on ? 'good' : '') }), on ? 'Running' : 'Off');
+  const portCard = (k) => {
+    const input = h('input', { class: 'input port-big', type: 'number', min: '1', max: '65535', placeholder: 'Off', inputmode: 'numeric', 'aria-label': d.labels[k] + ' port' });
+    input.value = d.ports[k] || '';
+    input.disabled = k === 'tls' && !d.has_cert;
+    inputs[k] = input;
+    const quick = QUICK[k].map((p) => h('button', { class: 'btn btn-sm', type: 'button', onclick: () => { input.value = String(p); } }, String(p)));
+    quick.push(h('button', { class: 'btn btn-sm', type: 'button', onclick: () => { input.value = ''; } }, 'Off'));
+    return h('div', { class: 'card port-card' + (d.active[k] ? ' on' : '') },
+      h('div', { class: 'port-head' }, h('h3', { text: d.labels[k] }), status(d.active[k])),
+      h('div', { class: 'port-cap', text: k === 'udp' ? 'UDP port' : 'TCP port' }), input, h('div', { class: 'quick' }, quick));
+  };
+  const save = h('button', { class: 'btn btn-primary', type: 'button' }, icon('server'), 'Apply ports');
+  save.addEventListener('click', async () => {
+    save.disabled = true;
+    try {
+      const body = {};
+      Object.keys(inputs).forEach((k) => { body[k] = inputs[k].value.trim(); });
+      await api('/ovpn/ports', { method: 'POST', body });
+      toast('OpenVPN ports applied', 'good');
+      await pageOvpn(root);
+    } catch (e) { toast(e.message, 'bad'); save.disabled = false; }
+  });
+
+  const download = async (m) => {
+    try {
+      const r = await api('/ovpn/profile', { method: 'POST', body: { method: m.id } });
+      const a = h('a', { href: URL.createObjectURL(new Blob([r.text], { type: 'application/x-openvpn-profile' })), download: r.filename });
+      document.body.append(a); a.click(); a.remove();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+  const details = (m) => {
+    const rows = [copyRow('Server', d.host), copyRow('Port', m.port || 'off')];
+    if (m.payload) rows.push(copyRow('Payload', m.payload));
+    (m.sni || []).forEach((s) => rows.push(copyRow('SNI', s)));
+    openModal(m.title, h('div', null, h('p', { class: 'hint', text: m.desc }), rows,
+      h('p', { class: 'hint', text: 'Login: the same username and password as the SSH account.' })), [closeBtn()]);
+  };
+  const mrows = d.methods.map((m) => h('tr', null,
+    h('td', { text: m.title }), h('td', { text: m.port || '-' }),
+    h('td', null, status(m.on)),
+    h('td', null, h('div', { class: 'row-actions' },
+      h('button', { class: 'btn btn-sm', type: 'button', disabled: !m.port, onclick: () => details(m) }, icon('info'), 'Details'),
+      h('button', { class: 'btn btn-sm', type: 'button', disabled: !m.port, onclick: () => download(m) }, icon('download'), '.ovpn')))));
+
+  const sniName = h('input', { class: 'input', placeholder: 'cdn.example.com', spellcheck: 'false', autocapitalize: 'none' });
+  const sniCert = h('textarea', { class: 'input', rows: '4', placeholder: 'Optional: certificate chain (PEM). Leave empty for a self-signed one.' });
+  const sniKey = h('textarea', { class: 'input', rows: '4', placeholder: 'Optional: private key (PEM)' });
+  const addSni = h('button', { class: 'btn btn-primary', type: 'button' }, icon('plus'), 'Add server name');
+  addSni.addEventListener('click', async () => {
+    addSni.disabled = true;
+    try {
+      await api('/ovpn/sni', { method: 'POST', body: { name: sniName.value.trim(), cert: sniCert.value, key: sniKey.value } });
+      toast('Server name added', 'good');
+      await pageOvpn(root);
+    } catch (e) { toast(e.message, 'bad'); addSni.disabled = false; }
+  });
+  const sniList = d.sni.length ? d.sni.map((s) => h('div', { class: 'kv-row' }, h('span', { text: s.name + ' (' + s.source + ')' }),
+    h('button', { class: 'btn btn-sm btn-danger', type: 'button', onclick: async () => {
+      if (!(await confirmBox('Remove server name', `Stop answering TLS for ${s.name}?`, 'Remove', true))) return;
+      try { await api('/ovpn/sni/delete', { method: 'POST', body: { name: s.name } }); await pageOvpn(root); } catch (e) { toast(e.message, 'bad'); }
+    } }, icon('trash')))) : [h('p', { class: 'hint', text: 'No custom server names yet. The TLS port uses the default certificate.' })];
+
+  const srows = d.sessions.length ? d.sessions.map((s) => h('tr', null, h('td', { text: s.user }), h('td', { text: s.proto.toUpperCase() }),
+    h('td', { text: s.ip }), h('td', { text: '↑ ' + fmtBytes(s.rx) + '  ↓ ' + fmtBytes(s.tx) }))) :
+    [h('tr', null, h('td', { colspan: '4', text: 'Nobody is connected.' }))];
+
+  root.replaceChildren(
+    h('div', { class: 'callout info', text: 'OpenVPN uses the same accounts as SSH (username and password, expiry, data limit, pause and connection limit apply). Pick a port per transport; leave empty to turn it off. One relay port and one TLS port serve several methods at once.' }),
+    h('div', { class: 'port-grid section-gap' }, ['udp', 'tcp', 'relay', 'tls'].map(portCard)),
+    h('div', { class: 'section-gap' }, save),
+    h('div', { class: 'card section-gap' }, cardTitle('activity', 'Connection methods'),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'sub-table' },
+        h('thead', null, h('tr', null, ['Method', 'Port', 'Status', ''].map((t) => h('th', { text: t })))), h('tbody', null, mrows)))),
+    h('div', { class: 'card section-gap' }, cardTitle('key', 'Custom SNI certificates'), sniList,
+      field('Server name', sniName), field('Certificate', sniCert), field('Private key', sniKey), addSni),
+    h('div', { class: 'card section-gap' }, cardTitle('users', 'Connected now'),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'sub-table' },
+        h('thead', null, h('tr', null, ['User', 'Type', 'Address', 'Traffic'].map((t) => h('th', { text: t })))), h('tbody', null, srows)))));
+  state.timers.push(setInterval(async () => {
+    if (state.page !== 'openvpn' || document.querySelector('.overlay')) return;
+    try { const n = await api('/ovpn'); const tb = root.querySelectorAll('tbody')[1]; if (tb) { tb.replaceChildren(...(n.sessions.length ? n.sessions.map((s) => h('tr', null, h('td', { text: s.user }), h('td', { text: s.proto.toUpperCase() }), h('td', { text: s.ip }), h('td', { text: '↑ ' + fmtBytes(s.rx) + '  ↓ ' + fmtBytes(s.tx) }))) : [h('tr', null, h('td', { colspan: '4', text: 'Nobody is connected.' }))])); } } catch (e) { /* ignore */ }
+  }, 5000));
 }
 
 /* ------------------------------------------------------------------ users */
@@ -4880,7 +5441,7 @@ else
 fi
 
 # ---------- menu ----------
-echo -e "${YELLOW}[10/12] Installing menu...${NC}"
+echo -e "${YELLOW}[10/13] Installing menu...${NC}"
 cat_uninstaller > /usr/local/bin/ws-uninstall
 chmod 700 /usr/local/bin/ws-uninstall
 
@@ -5406,8 +5967,361 @@ done
 MENU_EOF
 chmod +x /usr/local/bin/wsmenu
 
+# ---------- OpenVPN ----------
+echo -e "${YELLOW}[11/13] Installing OpenVPN...${NC}"
+OVPN_OK=0
+if apt-get install -y openvpn openssl iptables >/dev/null 2>&1 && command -v openvpn >/dev/null 2>&1 \
+   && [[ -f /usr/local/bin/ssh-manager-panel.py ]]; then
+    systemctl disable --now openvpn openvpn@server openvpn-server@server >/dev/null 2>&1   # the distribution's own units are not used
+    # PAM service: only panel-managed accounts (uid >= 1000, shell /bin/false) may log in. Locked / expired accounts are refused by pam_unix.
+    cat > /etc/pam.d/ws-ovpn << 'EOF'
+auth     requisite  pam_succeed_if.so uid >= 1000 quiet
+auth     requisite  pam_succeed_if.so shell = /bin/false quiet
+@include common-auth
+account  requisite  pam_succeed_if.so uid >= 1000 quiet
+@include common-account
+EOF
+    cat > /usr/local/bin/ovpn-relay.py << 'OVPN_RELAY_EOF'
+#!/usr/bin/env python3
+# OpenVPN transport relay - Script by Coldplay
+#
+# One TCP listener that understands every plain-TCP way of reaching OpenVPN:
+#   raw OpenVPN-TCP (also what stunnel hands over after removing TLS),
+#   HTTP payload (any request, answered once, extra requests/junk dropped),
+#   HTTP proxy (CONNECT host:port -> 200, target is ignored, never an open proxy),
+#   WebSocket: fake upgrade (101 then raw stream) and real RFC 6455 binary frames.
+# Everything is relayed to the local OpenVPN TCP server.
+
+import asyncio, base64, hashlib, os, re, struct
+
+HOST = os.environ.get("OVPN_RELAY_BIND", "127.0.0.1")
+PUBLIC_PORT = int(os.environ.get("OVPN_RELAY_PORT", "0") or 0)      # 0 = off
+INTERNAL_PORT = int(os.environ.get("OVPN_RELAY_INTERNAL", "10194"))  # used by the TLS front
+TARGET = ("127.0.0.1", int(os.environ.get("OVPN_TCP_PORT", "1194")))
+
+BUF = 65536
+HDR_TIMEOUT = 10
+SYNC_TIMEOUT = 30
+MAX_HEADER = 262144
+MAX_JUNK = 1 << 20
+HDR_END = re.compile(rb"\r?\n\r?\n")
+HTTP_START = re.compile(rb"^[A-Za-z]{3,10} ")
+# OpenVPN TCP framing: 2-byte length, then opcode<<3|keyid. Client hello = P_CONTROL_HARD_RESET_CLIENT_V2 (0x38)
+OVPN_START = re.compile(rb"\x00[\x0e-\xff]\x38")
+GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+def close(w):
+    try:
+        w.close()
+    except Exception:
+        pass
+
+
+def ws_encode(data):
+    n = len(data)
+    if n < 126:
+        head = struct.pack("!BB", 0x82, n)
+    elif n < 65536:
+        head = struct.pack("!BBH", 0x82, 126, n)
+    else:
+        head = struct.pack("!BBQ", 0x82, 127, n)
+    return head + data
+
+
+class WSDecoder:
+    """Streaming decoder for client->server frames. feed() returns (payload, control_replies, closed)."""
+
+    def __init__(self):
+        self.buf = b""
+
+    def feed(self, data):
+        self.buf += data
+        out, ctl, closed = [], [], False
+        while True:
+            b = self.buf
+            if len(b) < 2:
+                break
+            op, masked, n, pos = b[0] & 0x0F, b[1] & 0x80, b[1] & 0x7F, 2
+            if n == 126:
+                if len(b) < 4:
+                    break
+                n, pos = struct.unpack("!H", b[2:4])[0], 4
+            elif n == 127:
+                if len(b) < 10:
+                    break
+                n, pos = struct.unpack("!Q", b[2:10])[0], 10
+            if n > (1 << 24):
+                raise ValueError("frame too large")
+            key = b""
+            if masked:
+                if len(b) < pos + 4:
+                    break
+                key, pos = b[pos:pos + 4], pos + 4
+            if len(b) < pos + n:
+                break
+            payload = b[pos:pos + n]
+            self.buf = b[pos + n:]
+            if masked:
+                payload = bytes(c ^ key[i & 3] for i, c in enumerate(payload))
+            if op in (0, 1, 2):
+                out.append(payload)
+            elif op == 8:
+                closed = True
+            elif op == 9:
+                ctl.append(b"\x8a" + bytes([len(payload)]) + payload)
+        return b"".join(out), ctl, closed
+
+
+def parse_request(raw):
+    head = raw.split(b"\r\n\r\n", 1)[0].split(b"\n\n", 1)[0]
+    lines = head.replace(b"\r\n", b"\n").split(b"\n")
+    method = lines[0].split(b" ", 1)[0].upper()
+    hdrs = {}
+    for ln in lines[1:]:
+        if b":" in ln:
+            k, v = ln.split(b":", 1)
+            hdrs[k.strip().lower()] = v.strip()
+    return method, hdrs
+
+
+def response_for(method, hdrs):
+    """Returns (bytes, framed_ws)."""
+    if hdrs.get(b"upgrade", b"").lower() == b"websocket":
+        key = hdrs.get(b"sec-websocket-key")
+        if key:
+            acc = base64.b64encode(hashlib.sha1(key + GUID).digest())
+            return (b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                    b"Sec-WebSocket-Accept: " + acc + b"\r\n\r\n"), True
+        return b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n", False
+    if method == b"CONNECT":
+        return b"HTTP/1.1 200 Connection established\r\n\r\n", False
+    return b"HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n", False
+
+
+async def pipe(r, w, st=None):
+    try:
+        while True:
+            d = await r.read(BUF)
+            if not d:
+                break
+            w.write(ws_encode(d) if st and st["framed"] else d)
+            await w.drain()
+    except Exception:
+        pass
+    finally:
+        close(w)
+
+
+async def client_to_server(reader, writer, cw, pending, ws_ok, st):
+    """Waits for the first OpenVPN frame (dropping any junk before it), then forwards raw or de-framed data."""
+    buf, junk, dec, framed = pending, 0, None, False
+    try:
+        while True:
+            if not framed and dec is None:
+                if ws_ok and buf and buf[0] in (0x81, 0x82) and len(buf) > 1 and buf[1] & 0x80:
+                    dec, framed = WSDecoder(), True
+                    st["framed"] = True
+                else:
+                    m = OVPN_START.search(buf)
+                    if m:
+                        buf = buf[m.start():]
+                        dec = False       # raw mode, in sync
+                    elif len(buf) > 2:
+                        junk += len(buf) - 2
+                        buf = buf[-2:]
+                        if junk > MAX_JUNK:
+                            return
+            if framed:
+                payload, ctl, closed = dec.feed(buf)
+                buf = b""
+                for c in ctl:
+                    cw.write(c)
+                if payload:
+                    writer.write(payload)
+                    await writer.drain()
+                if closed:
+                    return
+            elif dec is False and buf:
+                writer.write(buf)
+                await writer.drain()
+                buf = b""
+            d = await asyncio.wait_for(reader.read(BUF), SYNC_TIMEOUT if dec is None else None)
+            if not d:
+                break
+            buf += d
+    except Exception:
+        pass
+    finally:
+        close(writer)
+
+
+async def handle(cr, cw):
+    sw = None
+    try:
+        first = await asyncio.wait_for(cr.read(BUF), HDR_TIMEOUT)
+        if not first:
+            return
+        pending, ws_ok = first, False
+        if HTTP_START.match(first):
+            buf = first
+            while not HDR_END.search(buf):
+                if len(buf) > MAX_HEADER:
+                    return
+                more = await asyncio.wait_for(cr.read(BUF), HDR_TIMEOUT)
+                if not more:
+                    return
+                buf += more
+            m = HDR_END.search(buf)
+            method, hdrs = parse_request(buf[:m.end()])
+            resp, ws_ok = response_for(method, hdrs)
+            cw.write(resp)
+            await cw.drain()
+            pending = buf[m.end():]
+        sr, sw = await asyncio.open_connection(*TARGET)
+        st = {"framed": False}
+        await asyncio.gather(client_to_server(cr, sw, cw, pending, ws_ok, st), pipe(sr, cw, st))
+    except Exception:
+        pass
+    finally:
+        close(cw)
+        if sw is not None:
+            close(sw)
+
+
+async def main():
+    servers = [await asyncio.start_server(handle, "127.0.0.1", INTERNAL_PORT, backlog=1024)]
+    if PUBLIC_PORT:
+        servers.append(await asyncio.start_server(handle, "0.0.0.0", PUBLIC_PORT, backlog=1024))
+    await asyncio.gather(*(s.serve_forever() for s in servers))
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
+OVPN_RELAY_EOF
+    chmod 755 /usr/local/bin/ovpn-relay.py
+
+    cat > /usr/local/bin/ovpn-nat << 'OVPN_NAT_EOF'
+#!/bin/bash
+# NAT + forwarding for the OpenVPN client subnets - Script by Coldplay
+SUBNETS="10.8.0.0/24 10.9.0.0/24"
+CHAIN=WSOVPN
+clear_rules() {
+    iptables -t nat -D POSTROUTING -j $CHAIN 2>/dev/null
+    iptables -t nat -F $CHAIN 2>/dev/null; iptables -t nat -X $CHAIN 2>/dev/null
+    iptables -D FORWARD -j $CHAIN 2>/dev/null
+    iptables -F $CHAIN 2>/dev/null; iptables -X $CHAIN 2>/dev/null
+}
+case "$1" in
+apply)
+    clear_rules
+    IFACE=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+    [[ -n $IFACE ]] || { echo "no default interface"; exit 1; }
+    sysctl -qw net.ipv4.ip_forward=1
+    iptables -t nat -N $CHAIN; iptables -N $CHAIN
+    for s in $SUBNETS; do
+        iptables -t nat -A $CHAIN -s "$s" -o "$IFACE" -j MASQUERADE
+        iptables -A $CHAIN -s "$s" -j ACCEPT
+        iptables -A $CHAIN -d "$s" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+    done
+    iptables -t nat -I POSTROUTING 1 -j $CHAIN
+    iptables -I FORWARD 1 -j $CHAIN ;;
+clear) clear_rules ;;
+*) echo "usage: ovpn-nat apply|clear"; exit 1 ;;
+esac
+OVPN_NAT_EOF
+    chmod 755 /usr/local/bin/ovpn-nat
+    echo 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/99-sshws-ovpn.conf
+    sysctl -qw net.ipv4.ip_forward=1
+
+    OVPN_BIN=$(command -v openvpn)
+    for proto in udp tcp; do
+        cat > /etc/systemd/system/ws-ovpn-$proto.service << EOF
+[Unit]
+Description=OpenVPN ($proto) managed by the VPN panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=${OVPN_BIN} --config /etc/sshws/ovpn/$proto.conf
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    done
+    # root is kept (no User=) so the PAM helper can read /etc/shadow; openvpn itself drops to nobody (see conf)
+    cat > /etc/systemd/system/ws-ovpn-relay.service << 'EOF'
+[Unit]
+Description=OpenVPN transport relay (payload / HTTP proxy / WebSocket)
+After=network.target ws-ovpn-tcp.service
+
+[Service]
+Type=simple
+User=nobody
+EnvironmentFile=-/etc/sshws/ovpn/relay.env
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ExecStart=/usr/bin/python3 /usr/local/bin/ovpn-relay.py
+Restart=always
+RestartSec=2
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    STUNNEL_BIN=$(command -v stunnel4 || command -v stunnel)
+    cat > /etc/systemd/system/ws-ovpn-tls.service << EOF
+[Unit]
+Description=TLS front for OpenVPN (stunnel, SNI aware)
+After=network.target ws-ovpn-relay.service
+
+[Service]
+Type=simple
+ExecStart=${STUNNEL_BIN} /etc/sshws/ovpn/stunnel.conf
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    cat > /etc/systemd/system/ws-ovpn-nat.service << 'EOF'
+[Unit]
+Description=NAT for OpenVPN clients
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/ovpn-nat apply
+ExecStop=/usr/local/bin/ovpn-nat clear
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl disable ws-ovpn-udp ws-ovpn-tcp ws-ovpn-relay ws-ovpn-tls ws-ovpn-nat >/dev/null 2>&1
+    OVPN_INFO=$(SSH_PORT=$SSH_PORT python3 /usr/local/bin/ssh-manager-panel.py setup-ovpn 2>&1)
+    if [[ $OVPN_INFO == *ok=1* ]]; then
+        OVPN_OK=1
+        echo -e "  Ready. Choose ports in the panel: OpenVPN Manager."
+    else
+        echo -e "${RED}  OpenVPN setup failed: ${OVPN_INFO}${NC}"
+    fi
+else
+    echo -e "${RED}  OpenVPN could not be installed. Everything else is installed; re-run the installer to retry.${NC}"
+fi
+
 # ---------- Xray-core ----------
-echo -e "${YELLOW}[11/12] Installing Xray-core...${NC}"
+echo -e "${YELLOW}[12/13] Installing Xray-core...${NC}"
 XRAY_OK=0
 if [[ -x /usr/local/bin/xray ]]; then
     XRAY_OK=1
@@ -5423,7 +6337,7 @@ else
     rm -f /tmp/xray-install.sh
 fi
 
-echo -e "${YELLOW}[12/12] Setting up the Xray inbound manager...${NC}"
+echo -e "${YELLOW}[13/13] Setting up the Xray inbound manager...${NC}"
 XRAY_VER=""
 if [[ $XRAY_OK == 1 ]]; then
     systemctl disable --now xray >/dev/null 2>&1      # the installer's own service is not used
@@ -5487,6 +6401,11 @@ else
     echo -e " Torrent block : ${RED}not active${NC} (run: torrent-block apply)"
 fi
 echo -e " Speed limits  : ${WHITE}per user (menu option 10)${NC}"
+if [[ $OVPN_OK == 1 ]]; then
+    echo -e " OpenVPN       : ${WHITE}ready${NC} (ports and methods: panel > OpenVPN Manager)"
+else
+    echo -e " OpenVPN       : ${RED}not installed${NC} (re-run the installer)"
+fi
 if [[ -n $XRAY_VER ]]; then
     echo -e " Xray-core     : ${WHITE}${XRAY_VER}${NC} (inbounds: panel > Xray Manager)"
 else
