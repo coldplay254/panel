@@ -26,25 +26,25 @@ echo -e "${CYAN}==============================================${NC}"
 echo
 
 # ---------- packages ----------
-echo -e "${YELLOW}[1/10] Installing packages...${NC}"
+echo -e "${YELLOW}[1/12] Installing packages...${NC}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y >/dev/null 2>&1
-apt-get install -y openssh-server stunnel4 openssl curl python3 iproute2 iptables procps >/dev/null 2>&1 || {
+apt-get install -y openssh-server stunnel4 openssl curl unzip python3 iproute2 iptables procps >/dev/null 2>&1 || {
     echo -e "${RED}Package installation failed.${NC}"
     exit 1
 }
 mkdir -p /etc/sshws
 
 # ---------- ports ----------
-echo -e "${YELLOW}[2/10] Ports...${NC}"
-# The installer does not open any port on its own. Ports are chosen in the panel
-# (SSH Manager > Ports). A re-run keeps the ports that were chosen before.
+echo -e "${YELLOW}[2/12] Ports...${NC}"
+# WebSocket ports are chosen in the panel (SSH Manager > Ports); a re-run keeps them.
+# UDPGW is installed automatically on its fixed port (127.0.0.1:7300).
 systemctl stop ws-proxy ws-tls 2>/dev/null
 port_listening() { ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]$1\$"; }
 WS_PORT=$(cat /etc/sshws/ws_port 2>/dev/null)
 WSS_PORT=$(cat /etc/sshws/wss_port 2>/dev/null)
-UDPGW_PORT=$(cat /etc/sshws/udpgw_port 2>/dev/null)
-echo -e "  No ports are opened by the installer. Choose them in the panel."
+UDPGW_PORT=7300
+echo -e "  WebSocket ports are chosen in the panel. UDPGW uses the fixed port ${UDPGW_PORT} (localhost only)."
 
 # ---------- domain ----------
 OLD_DOMAIN=$(cat /etc/sshws/domain 2>/dev/null)
@@ -74,7 +74,7 @@ else
 fi
 
 # ---------- certificate (used by the TLS port) ----------
-echo -e "${YELLOW}[3/10] Preparing TLS certificate...${NC}"
+echo -e "${YELLOW}[3/12] Preparing TLS certificate...${NC}"
 PEM=/etc/sshws/ssh-ws.pem
 CERT_TYPE="self-signed"
 LE_DIR="/etc/letsencrypt/live/${DOMAIN}"
@@ -132,7 +132,7 @@ if [[ $CERT_TYPE == "self-signed" ]]; then
 fi
 
 # ---------- sshd ----------
-echo -e "${YELLOW}[4/10] Configuring SSH...${NC}"
+echo -e "${YELLOW}[4/12] Configuring SSH...${NC}"
 # make sure password login is on (also in drop-in files)
 sed -i 's/^\s*PasswordAuthentication\s.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
 sed -i 's/^\s*PasswordAuthentication\s.*/PasswordAuthentication yes/' /etc/ssh/sshd_config.d/*.conf 2>/dev/null
@@ -144,7 +144,7 @@ grep -q '^UsePAM' /etc/ssh/sshd_config || sed -i '1i UsePAM yes' /etc/ssh/sshd_c
 touch /etc/sshws/users.db /etc/security/limits.d/sshws.conf
 
 # ---------- speed tuning ----------
-echo -e "${YELLOW}[5/10] Applying speed tuning (BBR, TCP buffers, SSH)...${NC}"
+echo -e "${YELLOW}[5/12] Applying speed tuning (BBR, TCP buffers, SSH)...${NC}"
 modprobe tcp_bbr 2>/dev/null
 echo tcp_bbr > /etc/modules-load.d/bbr.conf
 cat > /etc/sysctl.d/99-sshws.conf << 'EOF'
@@ -173,7 +173,7 @@ SSH_PORT=$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}')
 SSH_PORT=${SSH_PORT:-22}
 
 # ---------- udpgw ----------
-echo -e "${YELLOW}[6/10] Installing udpgw...${NC}"
+echo -e "${YELLOW}[6/12] Installing udpgw...${NC}"
 UDPGW_BIN=$(command -v badvpn-udpgw)
 
 build_udpgw() {
@@ -224,15 +224,21 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 EOF
+    echo "$UDPGW_PORT" > /etc/sshws/udpgw_port
+    echo "UDPGW_PORT=${UDPGW_PORT}" > /etc/sshws/udpgw.env
     systemctl daemon-reload
-    systemctl disable udpgw >/dev/null 2>&1   # the panel switches it on when a port is chosen
+    systemctl enable udpgw >/dev/null 2>&1
+    systemctl restart udpgw
+    sleep 1
+    systemctl is-active --quiet udpgw || echo -e "${RED}udpgw did not start (is port ${UDPGW_PORT} already in use?).${NC}"
 else
     echo -e "${RED}Could not install udpgw. Everything else is installed.${NC}"
     rm -f /etc/sshws/udpgw_port
+    UDPGW_PORT=""
 fi
 
 # ---------- websocket proxy ----------
-echo -e "${YELLOW}[7/10] Installing the WebSocket proxy...${NC}"
+echo -e "${YELLOW}[7/12] Installing the WebSocket proxy...${NC}"
 cat > /usr/local/bin/ws-proxy.py << 'PY_EOF'
 #!/usr/bin/env python3
 # SSH WebSocket proxy - Script by Coldplay
@@ -433,7 +439,7 @@ systemctl daemon-reload
 systemctl disable ws-proxy ws-tls >/dev/null 2>&1   # the panel switches them on when a port is chosen
 
 # ---------- speed-limit helper ----------
-echo -e "${YELLOW}[8/10] Installing per-user limits and torrent blocking...${NC}"
+echo -e "${YELLOW}[8/12] Installing per-user limits and torrent blocking...${NC}"
 cat > /usr/local/bin/ws-limit << 'LIMIT_EOF'
 #!/bin/bash
 # Per-user speed limits for SSH tunnels - Script by Coldplay
@@ -851,7 +857,7 @@ systemctl disable rpcbind.service rpcbind.socket >/dev/null 2>&1
 systemctl mask rpcbind.service rpcbind.socket >/dev/null 2>&1
 
 # ---------- web panel ----------
-echo -e "${YELLOW}[9/10] Installing the SSH Manager web panel...${NC}"
+echo -e "${YELLOW}[9/12] Installing the SSH Manager web panel...${NC}"
 PANEL_OK=0
 PANEL_PASS=""
 if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)' 2>/dev/null; then
@@ -887,9 +893,12 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
+import uuid
+import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 SSHWS_DIR = os.environ.get("SSHWS_DIR", "/etc/sshws")
 CONF_FILE = os.path.join(SSHWS_DIR, "panel.json")
@@ -1627,7 +1636,7 @@ class Stats(threading.Thread):
                   ("ssh", "OpenSSH server", ["ssh", "sshd"]),
                   ("udpgw", "UDP gateway", ["udpgw"]),
                   ("ws-connlimit", "Connection limits", ["ws-connlimit"]),
-                  ("x-ui", "Xray (3x-ui)", ["x-ui"]),
+                  ("ws-xray", "Xray-core", ["ws-xray"]),
                   ("torrent-block", "Torrent blocking", ["torrent-block"])]
         out = []
         for key, label, units in wanted:
@@ -1706,6 +1715,7 @@ def panel_info():
 # ------------------------------------------------------------------ ports (chosen in the panel, nothing is automatic)
 PORT_LABELS = {"ws": "WebSocket", "wss": "WebSocket (TLS)", "udpgw": "UDPGW"}
 PORT_UNITS = {"ws": "ws-proxy", "wss": "ws-tls", "udpgw": "udpgw"}
+UDPGW_DEFAULT = 7300         # fixed: installed automatically, not editable
 INTERNAL_WS = 10080            # where the TLS front reaches the proxy when the public WebSocket port is off
 PEM_FILE = os.path.join(SSHWS_DIR, "ssh-ws.pem")
 PORT_LOCK = threading.Lock()
@@ -1733,6 +1743,9 @@ def validate_ports(body):
     owned = {v for v in cur.values() if v}          # ports our own services hold now may be reassigned
     new = {}
     for k, label in PORT_LABELS.items():
+        if k == "udpgw":          # fixed, never taken from the request
+            new[k] = str(UDPGW_DEFAULT) if udpgw_installed() else ""
+            continue
         raw = str(body.get(k, "") or "").strip()
         if not raw:
             new[k] = ""
@@ -1744,9 +1757,10 @@ def validate_ports(body):
     if len(used) != len(set(used)):
         raise ApiError("Each service needs its own port")
     conf = CONF or load_conf() or {}
-    reserved = {str(conf.get("port", "")): "the panel", str(SSH_PORT): "OpenSSH", str(INTERNAL_WS): "the internal WebSocket link"}
+    reserved = {str(conf.get("port", "")): "the panel", str(SSH_PORT): "OpenSSH", str(INTERNAL_WS): "the internal WebSocket link",
+                str(UDPGW_DEFAULT): "UDPGW"}
     for k, v in new.items():
-        if not v:
+        if not v or k == "udpgw":
             continue
         if v in reserved:
             raise ApiError(f"Port {v} is used by {reserved[v]}")
@@ -1768,7 +1782,9 @@ def apply_ports(new=None):
     """Writes the port files and the service settings from them, then (re)starts or stops each service."""
     with PORT_LOCK:
         old = ports_current()
-        ports = new if new is not None else old
+        ports = dict(new if new is not None else old)
+        if udpgw_installed():
+            ports["udpgw"] = str(UDPGW_DEFAULT)      # always on, always this port
         for k, v in ports.items():
             path = os.path.join(SSHWS_DIR, k + "_port")
             if v:
@@ -1815,36 +1831,699 @@ def ports_info():
             "ssh_port": SSH_PORT, "udpgw_installed": udpgw_installed(), "cert": os.path.exists(PEM_FILE)}
 
 
-# ------------------------------------------------------------------ Xray (3x-ui, installed from the server menu)
-XUI_BIN = "/usr/local/x-ui/x-ui"
-XUI_VERSION = "v2.9.3"
+# ------------------------------------------------------------------ Xray inbounds (native Xray-core, no 3x-ui)
+XRAY_BIN = "/usr/local/bin/xray"
+XRAY_STORE = os.path.join(SSHWS_DIR, "xray.json")
+XRAY_CONFIG = os.path.join(SSHWS_DIR, "xray-config.json")
+XRAY_USAGE = os.path.join(SSHWS_DIR, "xray-usage.json")
+XRAY_UNIT = "/etc/systemd/system/ws-xray.service"
+XRAY_API_PORT = 10085
+XRAY_API = f"127.0.0.1:{XRAY_API_PORT}"
+XRAY_PROTOCOLS = ("vless", "vmess", "trojan", "shadowsocks")
+XRAY_NETWORKS = ("tcp", "ws", "grpc", "xhttp")
+SS_METHODS = ("chacha20-ietf-poly1305", "aes-256-gcm", "aes-128-gcm")
+EMAIL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,48}$")
+HOST_RE = re.compile(r"^[A-Za-z0-9.-]{0,253}$")
+PATH_RE = re.compile(r"^/[A-Za-z0-9._~/%-]{0,200}$")
+SVC_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+XLOCK = threading.RLock()        # one inbound / client change at a time
+SYNC_LOCK = threading.RLock()    # one config write / restart at a time
+RUNNING = {"eff": None}          # what the running Xray process was started with
+XINSTALL = {"running": False, "log": [], "ok": None}
+XVER = {"v": None}
 
 
-def xui_info():
-    info = {"installed": os.path.exists(XUI_BIN), "active": False, "port": "", "path": "",
-            "scheme": "http", "version": XUI_VERSION}
-    if not info["installed"]:
-        return info
-    info["active"] = run(["systemctl", "is-active", "x-ui"], timeout=5)[1] == "active"
-    rc, out = run([XUI_BIN, "setting", "-show", "true"], timeout=10)
-    for line in out.splitlines():
-        k, _, v = line.partition(":")
-        k, v = k.strip(), v.strip()
-        if k == "port":
-            info["port"] = v
-        elif k == "webBasePath":
-            info["path"] = v
-    if info["port"].isdigit():
-        try:   # https when the port completes a TLS handshake
-            ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-            with socket.create_connection(("127.0.0.1", int(info["port"])), 2) as raw:
-                with ctx.wrap_socket(raw):
-                    info["scheme"] = "https"
-        except (OSError, ssl.SSLError):
+def xray_installed():
+    return os.path.exists(XRAY_BIN)
+
+
+def xray_active():
+    return run(["systemctl", "is-active", "ws-xray"], timeout=5)[1] == "active"
+
+
+def xray_version():
+    if XVER["v"] is None and xray_installed():
+        rc, out = run([XRAY_BIN, "version"], timeout=5)
+        XVER["v"] = out.splitlines()[0] if rc == 0 and out else ""
+    return XVER["v"] or ""
+
+
+def xray_load():
+    try:
+        with open(XRAY_STORE) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data.setdefault("next_id", 1)
+    data.setdefault("inbounds", [])
+    return data
+
+
+def xray_save(store):
+    os.makedirs(SSHWS_DIR, exist_ok=True)
+    atomic_write(XRAY_STORE, json.dumps(store, indent=1), 0o600)
+
+
+def xray_unit():
+    text = ("[Unit]\nDescription=Xray-core (SSH Manager inbounds)\nAfter=network.target\n\n"
+            "[Service]\nType=simple\nUser=root\n"
+            f"ExecStart={XRAY_BIN} run -config {XRAY_CONFIG}\n"
+            "Restart=on-failure\nRestartSec=3\nLimitNOFILE=1048576\n\n"
+            "[Install]\nWantedBy=multi-user.target\n")
+    if read_text(XRAY_UNIT) != text.strip():
+        atomic_write(XRAY_UNIT, text, 0o644)
+        run(["systemctl", "daemon-reload"], timeout=20)
+
+
+class XrayTracker(threading.Thread):
+    """Traffic per inbound and per client (read from Xray's stats API) and the rules that block clients."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.lock = threading.Lock()
+        self.c, self.i = {}, {}
+        self.active_at = {}
+        self.dirty = False
+        self.ok = None
+        self.last_save = time.time()
+        self.last_fail = 0
+        try:
+            with open(XRAY_USAGE) as f:
+                data = json.load(f)
+            for key, dst in (("clients", self.c), ("inbounds", self.i)):
+                for n, v in data.get(key, {}).items():
+                    dst[n] = {k: max(0, int(v.get(k, 0))) for k in ("up", "down", "all_up", "all_down")}
+        except (OSError, ValueError, AttributeError):
             pass
-    return info
+
+    @staticmethod
+    def _get(dst, key):
+        return dst.setdefault(key, {"up": 0, "down": 0, "all_up": 0, "all_down": 0})
+
+    def usage_client(self, email):
+        with self.lock:
+            return dict(self.c.get(email) or {"up": 0, "down": 0, "all_up": 0, "all_down": 0})
+
+    def usage_inbound(self, iid):
+        with self.lock:
+            return dict(self.i.get(str(iid)) or {"up": 0, "down": 0, "all_up": 0, "all_down": 0})
+
+    def reset_client(self, email):
+        with self.lock:
+            u = self._get(self.c, email)
+            u["up"] = u["down"] = 0
+            self.dirty = True
+
+    def reset_inbound(self, iid):
+        with self.lock:
+            u = self._get(self.i, str(iid))
+            u["up"] = u["down"] = 0
+            self.dirty = True
+
+    def forget_client(self, email):
+        with self.lock:
+            self.c.pop(email, None)
+            self.active_at.pop(email, None)
+            self.dirty = True
+
+    def forget_inbound(self, iid):
+        with self.lock:
+            self.i.pop(str(iid), None)
+            self.dirty = True
+
+    def client_state(self, c):
+        """'active', 'disabled', 'expired' or 'quota'."""
+        if not c.get("enabled", True):
+            return "disabled"
+        exp = c.get("expires", "")
+        if exp and valid_date(exp) and datetime.date.fromisoformat(exp) < today():
+            return "expired"
+        q = int(c.get("quota", 0) or 0)
+        if q > 0:
+            u = self.usage_client(c["email"])
+            if u["up"] + u["down"] >= q:
+                return "quota"
+        return "active"
+
+    def save(self):
+        with self.lock:
+            data = {"clients": self.c, "inbounds": self.i, "updated": int(time.time())}
+            text = json.dumps(data)
+            self.dirty = False
+        try:
+            atomic_write(XRAY_USAGE, text, 0o600)
+        except OSError as e:
+            log(f"could not save xray usage: {e}")
+        self.last_save = time.time()
+
+    def sample(self):
+        rc, out = run([XRAY_BIN, "api", "statsquery", "-s", XRAY_API, "-reset"], timeout=10)
+        if rc != 0:
+            self.ok = False
+            return
+        try:
+            stats = json.loads(out).get("stat") or []
+        except (ValueError, AttributeError):
+            self.ok = False
+            return
+        self.ok = True
+        now = time.time()
+        with self.lock:
+            for s in stats:
+                parts = str(s.get("name", "")).split(">>>")
+                try:
+                    val = int(s.get("value", 0))
+                except (TypeError, ValueError):
+                    continue
+                if len(parts) != 4 or parts[2] != "traffic" or val <= 0:
+                    continue
+                kind, key, _, direction = parts
+                if kind == "user":
+                    dst = self._get(self.c, key)
+                    self.active_at[key] = now
+                elif kind == "inbound" and key.startswith("in-"):
+                    dst = self._get(self.i, key[3:])
+                else:
+                    continue
+                d = "up" if direction == "uplink" else "down"
+                dst[d] += val
+                dst["all_" + d] += val
+                self.dirty = True
+
+    def step(self):
+        if not xray_installed():
+            return
+        active = xray_active()
+        if active:
+            self.sample()
+        with XLOCK:
+            store = xray_load()
+            cfg, eff = xray_build(store)
+            now = time.time()
+            same = cfg == read_text(XRAY_CONFIG)
+            if same and active and RUNNING["eff"] is None:
+                RUNNING["eff"] = eff
+            elif (not same or (eff and not active)) and now - self.last_fail > 30:
+                try:
+                    xray_sync(cfg, eff)
+                except ApiError as e:
+                    self.last_fail = now
+                    log(f"xray problem: {e.message}")
+
+    def run(self):
+        while True:
+            try:
+                self.step()
+            except Exception as e:
+                log(f"xray tracker problem: {e!r}")
+            if self.dirty and time.time() - self.last_save >= 5:
+                self.save()
+            time.sleep(3)
+
+
+XT = XrayTracker()
+
+
+def xray_inbound_obj(ib, users):
+    p = ib["protocol"]
+    if p in ("vless", "vmess"):
+        settings = {"clients": [{"id": c["id"], "email": c["email"]} for c in users]}
+        if p == "vless":
+            settings["decryption"] = "none"
+    elif p == "trojan":
+        settings = {"clients": [{"password": c["id"], "email": c["email"]} for c in users]}
+    else:
+        settings = {"method": ib["method"], "network": "tcp,udp",
+                    "clients": [{"password": c["id"], "email": c["email"], "method": ib["method"]} for c in users]}
+    net = ib["network"]
+    stream = {"network": net, "security": ib["security"]}
+    if net == "ws":
+        ws = {"path": ib["path"]}
+        if ib["host"]:
+            ws["headers"] = {"Host": ib["host"]}
+        stream["wsSettings"] = ws
+    elif net == "grpc":
+        stream["grpcSettings"] = {"serviceName": ib["service"]}
+    elif net == "xhttp":
+        xs = {"path": ib["path"], "mode": "auto"}
+        if ib["host"]:
+            xs["host"] = ib["host"]
+        stream["xhttpSettings"] = xs
+    if ib["security"] == "tls":
+        tls = {"certificates": [{"certificateFile": PEM_FILE, "keyFile": PEM_FILE}]}
+        if ib["host"]:
+            tls["serverName"] = ib["host"]
+        stream["tlsSettings"] = tls
+    return {"tag": f"in-{ib['id']}", "listen": "0.0.0.0", "port": ib["port"], "protocol": p,
+            "settings": settings, "streamSettings": stream,
+            "sniffing": {"enabled": True, "destOverride": ["http", "tls"]}}
+
+
+def xray_build(store):
+    """Config text for Xray plus a summary of who is allowed on which inbound ('eff')."""
+    inbounds = [{"tag": "api", "listen": "127.0.0.1", "port": XRAY_API_PORT, "protocol": "dokodemo-door",
+                 "settings": {"address": "127.0.0.1"}}]
+    eff = {}
+    for ib in store["inbounds"]:
+        if not ib.get("enabled", True):
+            continue
+        users = [c for c in ib["clients"] if XT.client_state(c) == "active"]
+        if not users:
+            continue          # Xray does not accept an inbound without users
+        obj = xray_inbound_obj(ib, users)
+        base_settings = {k: v for k, v in obj["settings"].items() if k != "clients"}
+        base = dict(obj)
+        base["settings"] = base_settings
+        eff[obj["tag"]] = {"base": json.dumps(base, sort_keys=True), "users": {c["email"] for c in users}}
+        inbounds.append(obj)
+    cfg = {
+        "log": {"loglevel": "warning"},
+        "stats": {},
+        "api": {"tag": "api", "services": ["StatsService"]},
+        "policy": {"levels": {"0": {"statsUserUplink": True, "statsUserDownlink": True}},
+                   "system": {"statsInboundUplink": True, "statsInboundDownlink": True}},
+        "inbounds": inbounds,
+        "outbounds": [{"protocol": "freedom", "tag": "direct"}, {"protocol": "blackhole", "tag": "blocked"}],
+        "routing": {"rules": [
+            {"type": "field", "inboundTag": ["api"], "outboundTag": "api"},
+            {"type": "field", "protocol": ["bittorrent"], "outboundTag": "blocked"}]},
+    }
+    return json.dumps(cfg, indent=1, sort_keys=True), eff
+
+
+def xray_remove_only(cur, eff):
+    """If the only change is users that must go, remove them from the running Xray (no restart)."""
+    for tag, e in eff.items():
+        r = cur.get(tag)
+        if r is None or r["base"] != e["base"] or not e["users"] <= r["users"]:
+            return False
+    new = {}
+    for tag, r in cur.items():
+        keep = eff[tag]["users"] if tag in eff else set()
+        gone = sorted(r["users"] - keep)
+        if gone:
+            rc, _ = run([XRAY_BIN, "api", "rmu", "-s", XRAY_API, f"-tag={tag}"] + gone, timeout=20)
+            if rc != 0:
+                return False
+        new[tag] = {"base": r["base"], "users": set(keep)}
+    RUNNING["eff"] = new
+    return True
+
+
+def xray_sync(cfg, eff):
+    """Test the new config, write it and make the running Xray follow it."""
+    with SYNC_LOCK:
+        if not xray_installed():
+            raise ApiError("Xray-core is not installed. Install it first.")
+        os.makedirs(SSHWS_DIR, exist_ok=True)
+        tmp = XRAY_CONFIG + ".test"
+        atomic_write(tmp, cfg, 0o600)
+        rc, out = run([XRAY_BIN, "run", "-test", "-config", tmp], timeout=30)
+        if rc != 0:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise ApiError("Xray rejected this configuration: " + (out[-300:] or "unknown error"))
+        old_text = read_text(XRAY_CONFIG)
+        os.replace(tmp, XRAY_CONFIG)
+        xray_unit()
+        active = xray_active()
+        cur = RUNNING["eff"]
+        if not eff:
+            if active:
+                run(["systemctl", "disable", "--now", "ws-xray"], timeout=30)
+            RUNNING["eff"] = {}
+            return
+        if active and cur is None and old_text == cfg:
+            RUNNING["eff"] = eff
+            return
+        if active and cur is not None and cur == eff:
+            return
+        if active and cur is not None and xray_remove_only(cur, eff):
+            return
+        run(["systemctl", "enable", "ws-xray"], timeout=20)
+        run(["systemctl", "restart", "ws-xray"], timeout=30)
+        time.sleep(1)
+        if not xray_active():
+            raise ApiError("Xray-core did not start. Check: journalctl -u ws-xray -n 30")
+        RUNNING["eff"] = eff
+
+
+def xray_ports(store):
+    return {ib["port"] for ib in store["inbounds"]}
+
+
+def xray_ufw(old, new):
+    if not ufw_active():
+        return
+    for p in old - new:
+        run(["ufw", "delete", "allow", str(p)], timeout=15)
+    for p in new - old:
+        run(["ufw", "allow", str(p)], timeout=15)
+
+
+def xray_commit(store, old_ports):
+    cfg, eff = xray_build(store)
+    xray_sync(cfg, eff)
+    xray_save(store)
+    xray_ufw(old_ports, xray_ports(store))
+
+
+def xray_link(ib, c, host):
+    p, net, sec = ib["protocol"], ib["network"], ib["security"]
+    label = f"{ib['remark']}-{c['email']}"
+    name = urllib.parse.quote(label, safe="")
+    sni = ib["host"] or host
+    q = {"type": net, "security": sec}
+    if p == "vless":
+        q["encryption"] = "none"
+    if net in ("ws", "xhttp"):
+        q["path"] = ib["path"]
+        if ib["host"]:
+            q["host"] = ib["host"]
+        if net == "xhttp":
+            q["mode"] = "auto"
+    elif net == "grpc":
+        q["serviceName"] = ib["service"]
+        q["mode"] = "gun"
+    if sec == "tls":
+        q["sni"] = sni
+    query = urllib.parse.urlencode(q)
+    if p == "vless":
+        return f"vless://{c['id']}@{host}:{ib['port']}?{query}#{name}"
+    if p == "trojan":
+        return f"trojan://{urllib.parse.quote(c['id'], safe='')}@{host}:{ib['port']}?{query}#{name}"
+    if p == "vmess":
+        obj = {"v": "2", "ps": label, "add": host, "port": str(ib["port"]), "id": c["id"], "aid": "0",
+               "scy": "auto", "net": net, "type": "none", "host": ib["host"],
+               "path": ib["service"] if net == "grpc" else ib["path"],
+               "tls": "tls" if sec == "tls" else "", "sni": sni if sec == "tls" else ""}
+        return "vmess://" + base64.b64encode(json.dumps(obj).encode()).decode()
+    cred = base64.urlsafe_b64encode(f"{ib['method']}:{c['id']}".encode()).decode().rstrip("=")
+    return f"ss://{cred}@{host}:{ib['port']}#{name}"
+
+
+def xray_overview():
+    out = {"ok": True, "installed": xray_installed(), "installing": XINSTALL["running"],
+           "install_log": XINSTALL["log"][-30:], "cert": os.path.exists(PEM_FILE),
+           "host": panel_info()["host"], "ss_methods": list(SS_METHODS)}
+    if not out["installed"]:
+        return out
+    out["version"] = xray_version()
+    out["active"] = xray_active()
+    host = out["host"]
+    now = time.time()
+    store = xray_load()
+    rows = []
+    tot = {"up": 0, "down": 0, "all": 0, "counts": {"total": 0, "active": 0, "disabled": 0, "depleted": 0, "online": 0}}
+    for ib in store["inbounds"]:
+        iu = XT.usage_inbound(ib["id"])
+        n = {"total": 0, "active": 0, "disabled": 0, "depleted": 0, "online": 0}
+        cl = []
+        for c in ib["clients"]:
+            cu = XT.usage_client(c["email"])
+            st = XT.client_state(c)
+            online = st == "active" and now - XT.active_at.get(c["email"], 0) < 15
+            n["total"] += 1
+            if st == "active":
+                n["active"] += 1
+            elif st == "disabled":
+                n["disabled"] += 1
+            else:
+                n["depleted"] += 1
+            if online:
+                n["online"] += 1
+            q = int(c.get("quota", 0) or 0)
+            cl.append({
+                "email": c["email"], "id": c["id"], "state": st, "enabled": c.get("enabled", True),
+                "up": cu["up"], "down": cu["down"], "all": cu["all_up"] + cu["all_down"],
+                "quota_bytes": q, "quota_gb": round(q / GB, 2), "expires": c.get("expires", ""),
+                "days_left": days_left(c["expires"]) if c.get("expires") else None,
+                "online": online, "link": xray_link(ib, c, host),
+            })
+        for k in n:
+            tot["counts"][k] += n[k]
+        tot["up"] += iu["up"]
+        tot["down"] += iu["down"]
+        tot["all"] += iu["all_up"] + iu["all_down"]
+        rows.append({
+            "id": ib["id"], "remark": ib["remark"], "enabled": ib.get("enabled", True), "port": ib["port"],
+            "protocol": ib["protocol"], "network": ib["network"], "security": ib["security"],
+            "host": ib["host"], "path": ib["path"], "service": ib["service"], "method": ib["method"],
+            "up": iu["up"], "down": iu["down"], "all": iu["all_up"] + iu["all_down"],
+            "counts": n, "clients": cl,
+        })
+    out["inbounds"] = rows
+    out["summary"] = {"inbounds": len(rows), **tot}
+    return out
+
+
+def xray_fields(body, ib=None):
+    protocol = ib["protocol"] if ib else str(body.get("protocol", "vless"))
+    if protocol not in XRAY_PROTOCOLS:
+        raise ApiError("Unknown protocol")
+    remark = "".join(ch for ch in str(body.get("remark", "")).strip() if ch >= " ")[:40] or protocol
+    port = need_int(body, "port", 1, 65535)
+    network = str(body.get("network", "tcp"))
+    security = str(body.get("security", "none"))
+    if protocol == "shadowsocks":
+        network, security = "tcp", "none"
+    if network not in XRAY_NETWORKS:
+        raise ApiError("Unknown transport")
+    if security not in ("none", "tls"):
+        raise ApiError("Security must be none or tls")
+    if security == "tls" and not os.path.exists(PEM_FILE):
+        raise ApiError("No TLS certificate was found. Re-run the installer to create one.")
+    host = str(body.get("host", "") or "").strip().lower()
+    if not HOST_RE.match(host):
+        raise ApiError("Host must be a domain name")
+    path = str(body.get("path", "") or "/").strip()
+    if not path.startswith("/"):
+        path = "/" + path
+    if not PATH_RE.match(path):
+        raise ApiError("Path has invalid characters")
+    service = str(body.get("service", "") or "grpc").strip()
+    if not SVC_RE.match(service):
+        raise ApiError("gRPC service name has invalid characters")
+    method = str(body.get("method", "") or SS_METHODS[0])
+    if method not in SS_METHODS:
+        raise ApiError("Unknown cipher")
+    return {"remark": remark, "protocol": protocol, "port": port, "network": network, "security": security,
+            "host": host, "path": path, "service": service, "method": method}
+
+
+def xray_check_port(store, port, self_id=None):
+    conf = CONF or load_conf() or {}
+    reserved = {str(conf.get("port", "")): "the panel", str(SSH_PORT): "OpenSSH",
+                str(INTERNAL_WS): "the internal WebSocket link", str(XRAY_API_PORT): "the Xray API"}
+    for k, v in ports_current().items():
+        if v:
+            reserved[v] = PORT_LABELS[k]
+    if str(port) in reserved:
+        raise ApiError(f"Port {port} is used by {reserved[str(port)]}")
+    for o in store["inbounds"]:
+        if o["id"] != self_id and o["port"] == port:
+            raise ApiError(f"Port {port} is already used by the inbound '{o['remark']}'")
+    own = any(o["id"] == self_id and o["port"] == port for o in store["inbounds"])
+    if not own and not port_bindable(port):
+        raise ApiError(f"Port {port} is already in use by another service")
+
+
+def xray_all_emails(store):
+    return {c["email"] for ib in store["inbounds"] for c in ib["clients"]}
+
+
+def xray_make_client(store, protocol, email, quota=0, days=0):
+    email = (email or "").strip()
+    if not email:
+        used = xray_all_emails(store)
+        while True:
+            email = "c" + rand_text(7, string.ascii_lowercase + string.digits)
+            if email not in used:
+                break
+    if not EMAIL_RE.match(email):
+        raise ApiError("Client name: 1-48 characters, letters, digits, . _ -")
+    if email in xray_all_emails(store):
+        raise ApiError("That client name already exists", 409)
+    cid = str(uuid.uuid4()) if protocol in ("vless", "vmess") else rand_text(18, string.ascii_letters + string.digits)
+    exp = (today() + datetime.timedelta(days=days)).isoformat() if days else ""
+    return {"id": cid, "email": email, "enabled": True, "quota": quota, "expires": exp,
+            "created": today().isoformat()}
+
+
+def xray_find(store, iid):
+    for ib in store["inbounds"]:
+        if ib["id"] == iid:
+            return ib
+    raise ApiError("No such inbound", 404)
+
+
+def xray_find_client(ib, email):
+    for c in ib["clients"]:
+        if c["email"] == email:
+            return c
+    raise ApiError("No such client", 404)
+
+
+def xray_add_inbound(body):
+    with XLOCK:
+        store = xray_load()
+        old = xray_ports(store)
+        f = xray_fields(body)
+        xray_check_port(store, f["port"])
+        ib = {"id": store["next_id"], "enabled": True, **f, "created": today().isoformat(), "clients": []}
+        ib["clients"].append(xray_make_client(store, f["protocol"], body.get("email")))
+        store["next_id"] += 1
+        store["inbounds"].append(ib)
+        xray_commit(store, old)
+    return {"ok": True, "id": ib["id"]}
+
+
+def xray_update_inbound(iid, body):
+    with XLOCK:
+        store = xray_load()
+        old = xray_ports(store)
+        ib = xray_find(store, iid)
+        f = xray_fields(body, ib)
+        xray_check_port(store, f["port"], iid)
+        ib.update(f)
+        xray_commit(store, old)
+    return {"ok": True}
+
+
+def xray_toggle_inbound(iid):
+    with XLOCK:
+        store = xray_load()
+        old = xray_ports(store)
+        ib = xray_find(store, iid)
+        ib["enabled"] = not ib.get("enabled", True)
+        xray_commit(store, old)
+    return {"ok": True}
+
+
+def xray_delete_inbound(iid):
+    with XLOCK:
+        store = xray_load()
+        old = xray_ports(store)
+        ib = xray_find(store, iid)
+        store["inbounds"] = [o for o in store["inbounds"] if o["id"] != iid]
+        xray_commit(store, old)
+        for c in ib["clients"]:
+            XT.forget_client(c["email"])
+        XT.forget_inbound(iid)
+    return {"ok": True}
+
+
+def xray_reset_inbound(iid):
+    with XLOCK:
+        store = xray_load()
+        ib = xray_find(store, iid)
+        XT.reset_inbound(iid)
+        for c in ib["clients"]:
+            XT.reset_client(c["email"])
+        xray_commit(store, xray_ports(store))
+    return {"ok": True}
+
+
+def xray_add_client(iid, body):
+    with XLOCK:
+        store = xray_load()
+        ib = xray_find(store, iid)
+        quota = need_quota(body)
+        days = need_int(body, "days", 0, 3650, 0)
+        ib["clients"].append(xray_make_client(store, ib["protocol"], body.get("email"), quota, days))
+        xray_commit(store, xray_ports(store))
+    return {"ok": True}
+
+
+def xray_update_client(iid, email, body):
+    with XLOCK:
+        store = xray_load()
+        ib = xray_find(store, iid)
+        c = xray_find_client(ib, email)
+        if body.get("quota_gb") not in (None, ""):
+            c["quota"] = need_quota(body)
+        if "expires" in body:
+            exp = str(body.get("expires") or "")
+            if exp and not valid_date(exp):
+                raise ApiError("Expiry must be a date like 2026-12-31")
+            c["expires"] = exp
+        if body.get("regen"):
+            c["id"] = str(uuid.uuid4()) if ib["protocol"] in ("vless", "vmess") else rand_text(18, string.ascii_letters + string.digits)
+        xray_commit(store, xray_ports(store))
+    return {"ok": True}
+
+
+def xray_toggle_client(iid, email):
+    with XLOCK:
+        store = xray_load()
+        c = xray_find_client(xray_find(store, iid), email)
+        c["enabled"] = not c.get("enabled", True)
+        xray_commit(store, xray_ports(store))
+    return {"ok": True}
+
+
+def xray_delete_client(iid, email):
+    with XLOCK:
+        store = xray_load()
+        ib = xray_find(store, iid)
+        xray_find_client(ib, email)
+        ib["clients"] = [c for c in ib["clients"] if c["email"] != email]
+        xray_commit(store, xray_ports(store))
+        XT.forget_client(email)
+    return {"ok": True}
+
+
+def xray_reset_client(iid, email):
+    with XLOCK:
+        store = xray_load()
+        xray_find_client(xray_find(store, iid), email)
+        XT.reset_client(email)
+        xray_commit(store, xray_ports(store))
+    return {"ok": True}
+
+
+def xray_install_run(emit):
+    """Installs Xray-core with the official installer, then hands the service over to this panel."""
+    emit("Downloading and installing Xray-core ...")
+    rc, out = run(["bash", "-c", "curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh "
+                   "-o /tmp/xray-install.sh && bash /tmp/xray-install.sh install"], timeout=900)
+    emit(out[-1500:])
+    if rc != 0 or not xray_installed():
+        emit("Installation failed. Check the server's internet access and try again.")
+        return False
+    XVER["v"] = None
+    run(["systemctl", "disable", "--now", "xray"], timeout=30)    # the installer's own service is not used
+    xray_unit()
+    with XLOCK:
+        cfg, eff = xray_build(xray_load())
+        try:
+            xray_sync(cfg, eff)
+        except ApiError as e:
+            emit(e.message)
+    emit("Xray-core is installed: " + xray_version())
+    return True
+
+
+def xray_start_install():
+    if XINSTALL["running"]:
+        return {"ok": True}
+    XINSTALL.update(running=True, log=[], ok=None)
+
+    def job():
+        try:
+            XINSTALL["ok"] = xray_install_run(lambda s: XINSTALL["log"].extend(str(s).splitlines()))
+        except Exception as e:
+            XINSTALL["log"].append(f"error: {e}")
+            XINSTALL["ok"] = False
+        finally:
+            XINSTALL["running"] = False
+
+    threading.Thread(target=job, daemon=True).start()
+    return {"ok": True}
 
 
 def user_row(name, u):
@@ -2307,7 +2986,7 @@ class Handler(BaseHTTPRequestHandler):
             if rel == "/ports":
                 return self.json_reply({"ok": True, **ports_info()})
             if rel == "/xray":
-                return self.json_reply({"ok": True, **xui_info(), "host": panel_info()["host"]})
+                return self.json_reply(xray_overview())
             if rel == "/backup":
                 stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M")
                 body = json.dumps(make_backup(), indent=2).encode()
@@ -2331,6 +3010,32 @@ class Handler(BaseHTTPRequestHandler):
                 CONF = change_credentials(CONF, self.read_json())
                 SESSIONS.drop_all()
                 return self.json_reply({"ok": True, "relogin": True})
+            if rel == "/xray/install":
+                return self.json_reply(xray_start_install())
+            if rel == "/xray/inbounds":
+                return self.json_reply(xray_add_inbound(self.read_json()))
+            m = re.match(r"^/xray/inbounds/(\d+)/(update|delete|toggle|reset-usage|clients)$", rel)
+            if m:
+                iid, action = int(m.group(1)), m.group(2)
+                if action == "update":
+                    return self.json_reply(xray_update_inbound(iid, self.read_json()))
+                if action == "delete":
+                    return self.json_reply(xray_delete_inbound(iid))
+                if action == "toggle":
+                    return self.json_reply(xray_toggle_inbound(iid))
+                if action == "reset-usage":
+                    return self.json_reply(xray_reset_inbound(iid))
+                return self.json_reply(xray_add_client(iid, self.read_json()))
+            m = re.match(r"^/xray/inbounds/(\d+)/clients/([A-Za-z0-9_.-]{1,48})/(update|delete|toggle|reset-usage)$", rel)
+            if m:
+                iid, email, action = int(m.group(1)), m.group(2), m.group(3)
+                if action == "update":
+                    return self.json_reply(xray_update_client(iid, email, self.read_json()))
+                if action == "delete":
+                    return self.json_reply(xray_delete_client(iid, email))
+                if action == "toggle":
+                    return self.json_reply(xray_toggle_client(iid, email))
+                return self.json_reply(xray_reset_client(iid, email))
             m = re.match(r"^/users/([A-Za-z0-9_-]{3,32})/(update|delete|reset-usage|pause|resume)$", rel)
             if m:
                 name, action = m.groups()
@@ -2377,11 +3082,13 @@ def serve():
 
     def stop(*_):
         TRACKER.save()
+        XT.save()
         os._exit(0)
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     TRACKER.start()
+    XT.start()
     STATS.start()
     log(f"SSH Manager {VERSION} listening on port {CONF['port']} ({'https' if TLS_ON else 'http'})")
     httpd.serve_forever()
@@ -2402,6 +3109,22 @@ def cli(argv):
             print("error=" + str(e))
             return 1
         return 0
+    if cmd == "setup-xray":
+        if not xray_installed():
+            print("error=Xray-core is not installed")
+            return 1
+        xray_unit()
+        with XLOCK:
+            cfg, eff = xray_build(xray_load())
+            try:
+                xray_sync(cfg, eff)
+            except ApiError as e:
+                print("error=" + e.message)
+                return 1
+        print("version=" + xray_version())
+        return 0
+    if cmd == "install-xray":
+        return 0 if xray_install_run(lambda s: print(s, flush=True)) else 1
     conf = load_conf()
     if cmd == "init":
         password = None
@@ -2784,6 +3507,28 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent
 .port-label { display: flex; gap: 10px; align-items: flex-start; }
 .port-name { font-weight: 600; }
 @media (max-width: 800px) { .proto-grid { grid-template-columns: 1fr; } .port-row { grid-template-columns: 1fr; } }
+.badge.info { background: rgba(56, 189, 248, .15); color: #38bdf8; }
+.tag { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; border: 1px solid; margin-right: 6px; }
+.tag.p { color: #e879f9; border-color: rgba(232, 121, 249, .5); background: rgba(232, 121, 249, .1); }
+.tag.n { color: var(--good); border-color: rgba(34, 197, 94, .5); background: rgba(34, 197, 94, .1); }
+.tag.t { color: #60a5fa; border-color: rgba(96, 165, 250, .5); background: rgba(96, 165, 250, .1); }
+.switch { position: relative; width: 44px; height: 24px; padding: 0; border: 0; border-radius: 999px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--border); cursor: pointer; transition: background .15s; }
+.switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.switch.on { background: var(--good); }
+.switch.on::after { transform: translateX(20px); }
+.sub-row td { background: var(--surface-2); padding: 14px 20px; white-space: normal; }
+.sub-table { min-width: 0; }
+.sub-table th, .sub-table td { padding: 9px 12px; }
+.chips .badge { cursor: default; }
+.port-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.port-card { display: flex; flex-direction: column; gap: 10px; }
+.port-card.on { border-color: rgba(34, 197, 94, .55); }
+.port-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.port-head h3 { margin: 0; font-size: 16px; }
+.port-cap { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .7px; }
+.port-big { font-size: 30px; font-weight: 800; text-align: center; letter-spacing: 1px; padding: 14px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.port-fixed { border-style: dashed; color: var(--accent); }
+@media (max-width: 1000px) { .port-grid { grid-template-columns: 1fr; } }
 PANEL_CSS_EOF
 cat > /usr/local/share/ssh-manager/app.js << 'PANEL_JS_EOF'
 (() => {
@@ -2831,6 +3576,7 @@ const ICONS = {
   backup: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>',
   settings: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
+  minus: '<line x1="5" y1="12" x2="19" y2="12"/>',
   plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
   trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
@@ -3226,7 +3972,7 @@ async function pageDashboard(root) {
 
 const PROTOCOLS = [
   ['ssh', 'SSH Manager', 'Accounts · WS · WSS · TLS', 'Management available', 'users', true],
-  ['xray', 'Xray Manager', 'VLESS · VMess · Trojan · Shadowsocks', 'Managed by 3x-ui v2.9.3', 'activity', true],
+  ['xray', 'Xray Manager', 'VLESS · VMess · Trojan · Shadowsocks', 'Native Xray-core inbounds', 'activity', true],
   ['openvpn', 'OpenVPN Manager', 'TCP · UDP · certificates', 'Planned · not integrated', 'server', false],
   ['wireguard', 'WireGuard Manager', 'Direct UDP · WS · WSS · SSH', 'Planned · not integrated', 'key', false],
   ['slowdns', 'SlowDNS Manager', 'DNS tunnel', 'Planned · not integrated', 'activity', false],
@@ -3247,28 +3993,234 @@ function pagePlanned(root, key) {
     h('p', { text: 'Planned · not integrated yet. This page will install and manage this protocol: ports, accounts and status.' })));
 }
 
-/* ------------------------------------------------------------------ Xray (3x-ui) */
+/* ------------------------------------------------------------------ Xray inbounds */
+
+const XRAY_PROTOS = [['vless', 'VLESS'], ['vmess', 'VMess'], ['trojan', 'Trojan'], ['shadowsocks', 'Shadowsocks']];
+const XRAY_NETS = [['tcp', 'TCP'], ['ws', 'WebSocket'], ['grpc', 'gRPC'], ['xhttp', 'XHTTP']];
+
+function selectEl(opts, value) {
+  const s = h('select', { class: 'input' }, opts.map(([v, l]) => h('option', { value: v, text: l })));
+  s.value = value;
+  return s;
+}
+const randPort = () => 20000 + Math.floor(Math.random() * 40000);
+const numBadge = (cls, n, title) => h('span', { class: 'badge ' + cls, title, text: String(n) });
+const countBadges = (n) => h('span', { class: 'chips' },
+  numBadge('good', n.active, 'Active'), numBadge('off', n.disabled, 'Disabled'),
+  numBadge('bad', n.depleted, 'Expired or over the data limit'), numBadge('info', n.online, 'Online now'));
+
+function xrayInstallView(root, d) {
+  const log = h('pre', { class: 'mono hint', style: 'white-space:pre-wrap;max-height:260px;overflow:auto;margin:14px 0 0' });
+  const b = h('button', { class: 'btn btn-primary', type: 'button' }, icon('download'), 'Retry installation');
+  const paint = (x) => { log.textContent = (x.install_log || []).join('\n'); b.disabled = !!x.installing; };
+  const poll = () => {
+    const t = setInterval(async () => {
+      try {
+        const x = await api('/xray');
+        paint(x);
+        if (!x.installing) { clearInterval(t); if (x.installed) route(); }
+      } catch (e) { clearInterval(t); }
+    }, 2000);
+    state.timers.push(t);
+  };
+  b.addEventListener('click', async () => {
+    b.disabled = true;
+    try { await api('/xray/install', { method: 'POST' }); poll(); } catch (e) { toast(e.message, 'bad'); b.disabled = false; }
+  });
+  paint(d);
+  if (d.installing) poll();
+  root.replaceChildren(h('div', { class: 'card' }, cardTitle('activity', 'Xray Manager'),
+    h('p', { text: 'Xray-core is not installed. The installer normally does this automatically, so the download probably failed during setup.' }),
+    h('div', { class: 'callout info', text: 'Check that the server has internet access, then try again here (or use menu option 13).' }),
+    h('div', { class: 'section-gap' }, b), log));
+}
 
 async function pageXray(root) {
-  const d = await api('/xray');
-  if (!d.installed) {
-    root.replaceChildren(h('div', { class: 'card' }, cardTitle('activity', `Xray Manager (3x-ui ${d.version})`),
-      h('p', { text: '3x-ui is not installed on this server yet.' }),
-      h('div', { class: 'callout info', text: 'Open the server terminal, run "menu" and choose option 13 (Install Xray). Then come back to this page.' })));
-    return;
+  let d = await api('/xray');
+  if (!d.installed) { xrayInstallView(root, d); return; }
+  const expanded = new Set();
+  let query = '';
+  const strip = h('div', { class: 'stat-strip' });
+  const tbody = h('tbody');
+  const note = h('div', { class: 'callout hidden section-gap' });
+  const search = h('input', { class: 'input', placeholder: 'Search remark, port or client...', 'aria-label': 'Search inbounds' });
+  const act = (ic, label, fn, danger) => h('button', { class: 'btn btn-sm icon-btn' + (danger ? ' btn-danger' : ''), type: 'button', title: label, 'aria-label': label, onclick: fn }, icon(ic));
+
+  async function load() { d = await api('/xray'); render(); }
+  async function post(path, body, msg) {
+    try {
+      await api(path, { method: 'POST', body: body || {} });
+      if (msg) toast(msg, 'good');
+      await load();
+    } catch (e) { if (e.message !== 'Session ended') toast(e.message, 'bad'); }
   }
-  const url = `${d.scheme}://${d.host}:${d.port}${d.path || '/'}`;
-  const rows = kvList([['status', 'Service'], ['port', 'Panel port'], ['path', 'Panel path'], ['ver', 'Version']]);
-  rows.set('status', d.active ? 'running' : 'stopped');
-  rows.set('port', d.port || '-');
-  rows.set('path', d.path || '/');
-  rows.set('ver', d.version);
-  root.replaceChildren(h('div', { class: 'card' }, cardTitle('activity', `Xray Manager (3x-ui ${d.version})`),
-    rows.root,
-    d.port ? h('div', { class: 'copy-list section-gap' }, copyRow('Panel URL', url)) : null,
-    d.port ? h('div', { class: 'section-gap' },
-      h('a', { class: 'btn btn-primary', href: url, target: '_blank', rel: 'noopener' }, icon('activity'), 'Open 3x-ui panel')) : null,
-    h('p', { class: 'hint section-gap', text: 'Inbounds, clients, traffic and expiry are managed inside 3x-ui. Forgot the login? Run "x-ui" in the server terminal. Open each inbound port in your firewall.' })));
+
+  function render() {
+    const s = d.summary;
+    const mini = (label, ...kids) => h('div', { class: 'mini' }, h('div', { class: 'lbl', text: label }), h('div', { class: 'val', style: 'font-size:18px' }, ...kids));
+    strip.replaceChildren(
+      mini('Total Sent / Received', `${fmtBytes(s.up)} / ${fmtBytes(s.down)}`),
+      mini('Total Usage', fmtBytes(s.up + s.down)),
+      mini('All Time Total Usage', fmtBytes(s.all)),
+      mini('Total Inbounds', String(s.inbounds)),
+      mini('Clients', countBadges(s.counts)));
+    note.textContent = 'Xray-core is not running although clients are active. Check: journalctl -u ws-xray -n 30';
+    note.classList.toggle('hidden', d.active || !s.counts.active);
+    const q = query.toLowerCase();
+    const list = d.inbounds.filter((ib) => !q || ib.remark.toLowerCase().includes(q) || String(ib.port).includes(q)
+      || ib.clients.some((c) => c.email.toLowerCase().includes(q)));
+    if (!list.length) {
+      tbody.replaceChildren(h('tr', null, h('td', { colspan: '9' }, h('div', { class: 'empty' }, icon('activity'),
+        h('div', { text: d.inbounds.length ? 'No inbounds match your search.' : 'No inbounds yet. Click "Add inbound" to create the first one.' })))));
+      return;
+    }
+    tbody.replaceChildren(...list.flatMap((ib) => inboundRows(ib)));
+  }
+
+  function inboundRows(ib) {
+    const open = expanded.has(ib.id);
+    const toggleBtn = h('button', { class: 'btn btn-sm icon-btn', type: 'button', 'aria-label': 'Show clients', onclick: () => { if (open) expanded.delete(ib.id); else expanded.add(ib.id); render(); } }, icon(open ? 'minus' : 'plus'));
+    const tags = [h('span', { class: 'tag p', text: ib.protocol }), ib.protocol === 'shadowsocks' ? null : h('span', { class: 'tag n', text: ib.network }),
+      ib.security === 'tls' ? h('span', { class: 'tag t', text: 'TLS' }) : null];
+    const row = h('tr', null,
+      h('td', null, h('div', { class: 'user-cell' }, toggleBtn, h('span', { text: String(ib.id) }))),
+      h('td', null, h('button', { class: 'switch' + (ib.enabled ? ' on' : ''), type: 'button', 'aria-label': 'Enable or disable inbound', onclick: () => post(`/xray/inbounds/${ib.id}/toggle`) })),
+      h('td', { text: ib.remark }),
+      h('td', { text: String(ib.port) }),
+      h('td', null, tags),
+      h('td', null, countBadges(ib.counts)),
+      h('td', null, h('span', { class: 'badge off' }, h('span', { class: 'up' }, '↑ ' + fmtBytes(ib.up)), ' ', h('span', { class: 'down' }, '↓ ' + fmtBytes(ib.down)))),
+      h('td', null, h('span', { class: 'badge off', text: fmtBytes(ib.all) })),
+      h('td', null, h('div', { class: 'actions' },
+        act('edit', 'Edit inbound', () => inboundModal(ib)),
+        act('plus', 'Add client', () => clientModal(ib, null)),
+        act('reset', 'Reset traffic', () => resetInbound(ib)),
+        act('trash', 'Delete inbound', () => deleteInbound(ib), true))));
+    const out = [row];
+    if (open) {
+      const clients = ib.clients.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'sub-table' },
+        h('thead', null, h('tr', null, ['Client', 'Status', 'Traffic', 'All time', 'Expires', ''].map((t) => h('th', { text: t })))),
+        h('tbody', null, ib.clients.map((c) => clientRow(ib, c))))) : h('div', { class: 'hint', text: 'This inbound has no clients. An inbound without clients is not started.' });
+      out.push(h('tr', { class: 'sub-row' }, h('td', { colspan: '9' }, clients)));
+    }
+    return out;
+  }
+
+  function clientRow(ib, c) {
+    const badge = c.state === 'disabled' ? h('span', { class: 'badge off', text: 'Disabled' })
+      : c.state === 'expired' ? h('span', { class: 'badge bad', text: 'Expired' })
+        : c.state === 'quota' ? h('span', { class: 'badge bad', text: 'Limit reached' })
+          : c.online ? h('span', { class: 'badge good' }, h('span', { class: 'dot good' }), 'Online')
+            : h('span', { class: 'badge info', text: 'Active' });
+    const exp = c.expires ? `${c.expires} (${c.days_left < 0 ? 'expired' : c.days_left + ' d'})` : 'Never';
+    const base = `/xray/inbounds/${ib.id}/clients/${encodeURIComponent(c.email)}`;
+    return h('tr', null,
+      h('td', { text: c.email }), h('td', null, badge),
+      h('td', null, h('span', { class: 'up' }, '↑ ' + fmtBytes(c.up)), ' ', h('span', { class: 'down' }, '↓ ' + fmtBytes(c.down)),
+        c.quota_bytes > 0 ? h('span', { class: 'muted', text: ` / ${fmtBytes(c.quota_bytes)}` }) : null),
+      h('td', { text: fmtBytes(c.all) }), h('td', { text: exp }),
+      h('td', null, h('div', { class: 'actions' },
+        act('copy', 'Copy connection link', () => copyText(c.link)),
+        act('edit', 'Edit client', () => clientModal(ib, c)),
+        act(c.enabled ? 'pause' : 'play', c.enabled ? 'Disable client' : 'Enable client', () => post(`${base}/toggle`)),
+        act('reset', 'Reset traffic', () => post(`${base}/reset-usage`, {}, 'Traffic reset')),
+        act('trash', 'Delete client', async () => {
+          if (await confirmBox('Delete client', `Delete ${c.email}? Their connections are dropped.`, 'Delete', true)) post(`${base}/delete`, {}, `${c.email} deleted`);
+        }, true))));
+  }
+
+  async function resetInbound(ib) {
+    if (await confirmBox('Reset traffic', `Set the traffic counters of ${ib.remark} and all its clients back to zero?`, 'Reset', false)) post(`/xray/inbounds/${ib.id}/reset-usage`, {}, 'Traffic reset');
+  }
+  async function deleteInbound(ib) {
+    if (await confirmBox('Delete inbound', `Delete ${ib.remark} (port ${ib.port}) with its ${ib.clients.length} client(s)? Their connections are dropped.`, 'Delete', true)) post(`/xray/inbounds/${ib.id}/delete`, {}, `${ib.remark} deleted`);
+  }
+
+  function inboundModal(ib) {
+    const edit = !!ib;
+    const f = ib || { remark: '', protocol: 'vless', port: randPort(), network: 'ws', security: 'none', host: '', path: '/', service: 'grpc', method: d.ss_methods[0] };
+    const err = h('div', { class: 'form-error' });
+    const remark = h('input', { class: 'input', autocomplete: 'off', placeholder: 'e.g. v2ray', value: f.remark });
+    const proto = selectEl(XRAY_PROTOS, f.protocol);
+    proto.disabled = edit;
+    const port = h('input', { class: 'input', type: 'number', min: '1', max: '65535', value: String(f.port) });
+    const net = selectEl(XRAY_NETS, f.network);
+    const sec = selectEl([['none', 'None'], ['tls', d.cert ? 'TLS' : 'TLS (no certificate)']], f.security);
+    const host = h('input', { class: 'input', autocomplete: 'off', placeholder: 'optional', value: f.host });
+    const path = h('input', { class: 'input mono', value: f.path });
+    const service = h('input', { class: 'input mono', value: f.service });
+    const method = selectEl(d.ss_methods.map((m) => [m, m]), f.method);
+    const fPath = field('Path', path), fSvc = field('gRPC service name', service), fMethod = field('Cipher', method);
+    const sync = () => {
+      const ss = proto.value === 'shadowsocks';
+      if (ss) { net.value = 'tcp'; sec.value = 'none'; }
+      net.disabled = ss; sec.disabled = ss;
+      fPath.classList.toggle('hidden', !(net.value === 'ws' || net.value === 'xhttp'));
+      fSvc.classList.toggle('hidden', net.value !== 'grpc');
+      fMethod.classList.toggle('hidden', !ss);
+    };
+    [proto, net].forEach((el) => el.addEventListener('change', sync));
+    sync();
+    const body = h('div', null,
+      field('Remark', remark),
+      h('div', { class: 'grid-2' }, field('Protocol', proto, edit ? 'The protocol cannot change after creation.' : ''),
+        field('Port', h('div', { class: 'input-row' }, port, h('button', { class: 'btn', type: 'button', onclick: () => { port.value = String(randPort()); } }, 'Random')))),
+      h('div', { class: 'grid-2' }, field('Transport', net), field('Security', sec)),
+      fMethod, field('Host / SNI', host, 'WebSocket Host header and TLS server name. Optional.'), fPath, fSvc, err);
+    openModal(edit ? `Edit ${f.remark}` : 'Add inbound', body, [closeBtn('Cancel'), btn(edit ? 'Save changes' : 'Create inbound', 'btn-primary', async (close, b) => {
+      err.textContent = '';
+      b.disabled = true;
+      try {
+        const payload = { remark: remark.value, protocol: proto.value, port: Number(port.value), network: net.value, security: sec.value, host: host.value, path: path.value, service: service.value, method: method.value };
+        await api(edit ? `/xray/inbounds/${ib.id}/update` : '/xray/inbounds', { method: 'POST', body: payload });
+        close();
+        toast(edit ? 'Inbound updated' : 'Inbound created', 'good');
+        await load();
+      } catch (e) { err.textContent = e.message; b.disabled = false; }
+    }, edit ? null : 'plus')]);
+  }
+
+  function clientModal(ib, c) {
+    const edit = !!c;
+    const err = h('div', { class: 'form-error' });
+    const email = h('input', { class: 'input', autocomplete: 'off', placeholder: 'Leave empty for a random name', value: c ? c.email : '' });
+    email.disabled = edit;
+    const quota = h('input', { class: 'input', type: 'number', min: '0', step: 'any', value: String(c ? c.quota_gb : 0) });
+    const quick = [50, 100, 200, 500].map((g) => h('button', { class: 'btn btn-sm', type: 'button', onclick: () => { quota.value = String(g); } }, `${g} GB`));
+    quick.push(h('button', { class: 'btn btn-sm', type: 'button', onclick: () => { quota.value = '0'; } }, 'Unlimited'));
+    const days = h('input', { class: 'input', type: 'number', min: '0', max: '3650', value: '30' });
+    const exp = h('input', { class: 'input', type: 'date', value: c ? c.expires : '' });
+    const regen = h('input', { type: 'checkbox' });
+    const body = h('div', null,
+      field('Client name', email, edit ? 'The name cannot change (traffic is counted by name).' : ''),
+      field('Data limit (GB)', h('div', null, quota, h('div', { class: 'quick' }, quick)), '0 = unlimited. The client is blocked when upload + download reaches it.'),
+      edit ? field('Expiry date', exp, 'Empty = never expires.') : field('Valid for (days)', days, '0 = never expires.'),
+      edit ? h('label', { class: 'hint', style: 'display:flex;gap:8px;align-items:center;margin-bottom:14px' }, regen, 'Generate a new ID / password (the old link stops working)') : null, err);
+    openModal(edit ? `Edit ${c.email}` : `Add client to ${ib.remark}`, body, [closeBtn('Cancel'), btn(edit ? 'Save changes' : 'Add client', 'btn-primary', async (close, b) => {
+      err.textContent = '';
+      b.disabled = true;
+      try {
+        if (edit) await api(`/xray/inbounds/${ib.id}/clients/${encodeURIComponent(c.email)}/update`, { method: 'POST', body: { quota_gb: Number(quota.value), expires: exp.value, regen: regen.checked } });
+        else await api(`/xray/inbounds/${ib.id}/clients`, { method: 'POST', body: { email: email.value.trim(), quota_gb: Number(quota.value), days: Number(days.value) } });
+        close();
+        toast(edit ? 'Client updated' : 'Client added', 'good');
+        expanded.add(ib.id);
+        await load();
+      } catch (e) { err.textContent = e.message; b.disabled = false; }
+    })]);
+  }
+
+  search.addEventListener('input', () => { query = search.value; render(); });
+  root.replaceChildren(strip, note,
+    h('div', { class: 'toolbar section-gap' },
+      h('button', { class: 'btn btn-primary', type: 'button', onclick: () => inboundModal(null) }, icon('plus'), 'Add inbound'),
+      h('div', { class: 'search' }, icon('search'), search), h('div', { class: 'grow' }),
+      h('span', { class: 'pill' }, 'Xray ', h('b', { text: (d.version || '').replace(/^Xray\s+/, '').split(' ')[0] || '-' }), ' · ', d.active ? 'running' : 'stopped'),
+      h('button', { class: 'btn', type: 'button', onclick: () => load().then(() => toast('Refreshed')).catch((e) => toast(e.message, 'bad')) }, icon('refresh'), 'Refresh')),
+    h('div', { class: 'table-wrap' }, h('table', null,
+      h('thead', null, h('tr', null, ['ID', 'Enabled', 'Remark', 'Port', 'Protocol', 'Clients', 'Traffic', 'All-time traffic', ''].map((t) => h('th', { text: t })))), tbody)));
+  render();
+  state.timers.push(setInterval(() => load().catch(() => {}), 4000));
 }
 
 /* ------------------------------------------------------------------ SSH manager (accounts + ports) */
@@ -3299,23 +4251,37 @@ async function pageSsh(root) {
 
 async function pagePorts(root) {
   const d = await api('/ports');
-  const rows = [
-    ['ws', 'WebSocket (HTTP)', 'Public port for the plain WebSocket / payload connection.', false],
-    ['wss', 'WebSocket (TLS)', d.cert ? 'Public port for WebSocket over TLS (stunnel).' : 'Needs a TLS certificate. Re-run the installer to create one.', !d.cert],
-    ['udpgw', 'UDPGW (localhost only)', d.udpgw_installed ? 'UDP gateway, reached through the SSH tunnel only.' : 'udpgw is not installed on this server.', !d.udpgw_installed],
-  ];
   const inputs = {};
-  const list = h('div', null, ...rows.map(([k, label, hint, off]) => {
-    const input = h('input', { class: 'input', type: 'number', min: '1', max: '65535', placeholder: 'Off', inputmode: 'numeric', 'aria-label': label });
+  const QUICK = { ws: [80, 8080, 2052, 2082], wss: [443, 8443, 2053, 2083] };
+  const status = (on) => h('span', { class: 'badge ' + (on ? 'good' : 'off') }, h('span', { class: 'dot ' + (on ? 'good' : '') }), on ? 'Running' : 'Off');
+
+  const portCard = (k, title, desc, off) => {
+    const input = h('input', { class: 'input port-big', type: 'number', min: '1', max: '65535', placeholder: 'Off', inputmode: 'numeric', 'aria-label': title + ' port' });
     input.value = d.ports[k] || '';
     input.disabled = off;
     inputs[k] = input;
-    return h('div', { class: 'port-row' },
-      h('div', { class: 'port-label' }, h('span', { class: 'dot ' + (d.active[k] ? 'good' : '') }),
-        h('div', null, h('div', { class: 'port-name', text: label }), h('div', { class: 'hint', text: hint }))),
-      input);
-  }));
-  const save = h('button', { class: 'btn btn-primary', type: 'button' }, 'Apply ports');
+    const quick = QUICK[k].map((p) => h('button', { class: 'btn btn-sm', type: 'button', disabled: off, onclick: () => { input.value = String(p); } }, String(p)));
+    quick.push(h('button', { class: 'btn btn-sm', type: 'button', disabled: off, onclick: () => { input.value = ''; } }, 'Off'));
+    return h('div', { class: 'card port-card' + (d.active[k] ? ' on' : '') },
+      h('div', { class: 'port-head' }, h('h3', { text: title }), status(d.active[k])),
+      h('div', { class: 'hint', text: desc }),
+      h('div', { class: 'port-cap', text: 'Port' }), input,
+      h('div', { class: 'quick' }, quick));
+  };
+
+  const udpCard = h('div', { class: 'card port-card' + (d.active.udpgw ? ' on' : '') },
+    h('div', { class: 'port-head' }, h('h3', { text: 'UDPGW' }), status(d.active.udpgw)),
+    h('div', { class: 'hint', text: d.udpgw_installed ? 'UDP gateway for calls and games. Installed automatically; clients reach it through the SSH tunnel.' : 'udpgw could not be installed on this server.' }),
+    h('div', { class: 'port-cap', text: 'Port (fixed)' }),
+    h('div', { class: 'input port-big port-fixed', text: d.ports.udpgw || 'n/a' }),
+    h('div', { class: 'hint', text: d.ports.udpgw ? `Listens on 127.0.0.1:${d.ports.udpgw} only. This port cannot be changed.` : '' }));
+
+  const fixed = kvList([['ssh', 'OpenSSH'], ['panel', 'This panel'], ['internal', 'Internal link (TLS front to WebSocket)']]);
+  fixed.set('ssh', String(d.ssh_port));
+  fixed.set('panel', String(d.panel_port));
+  fixed.set('internal', `127.0.0.1:${d.internal}`);
+
+  const save = h('button', { class: 'btn btn-primary', type: 'button' }, icon('server'), 'Apply ports');
   save.addEventListener('click', async () => {
     save.disabled = true;
     try {
@@ -3330,11 +4296,16 @@ async function pagePorts(root) {
       save.disabled = false;
     }
   });
-  root.replaceChildren(h('div', { class: 'card' }, cardTitle('server', 'Ports'),
-    h('p', { class: 'hint', text: 'Nothing is opened until you choose a port. Leave a field empty to turn that service off.' }),
-    list,
-    h('div', { class: 'hint', style: 'margin:12px 0', text: `Not editable here: OpenSSH ${d.ssh_port}, this panel ${d.panel_port}. If WebSocket is off but WebSocket (TLS) is on, the proxy listens on 127.0.0.1:${d.internal} for the TLS front only. Applying restarts the changed services, so connected users reconnect.` }),
-    save));
+
+  root.replaceChildren(
+    h('div', { class: 'callout info', text: 'Choose the public ports for your users here. Nothing is opened until you enter a port; leave a field empty to turn that service off.' }),
+    h('div', { class: 'port-grid section-gap' },
+      portCard('ws', 'WebSocket (HTTP)', 'Plain WebSocket / payload connection.', false),
+      portCard('wss', 'WebSocket (TLS)', d.cert ? 'WebSocket over TLS (stunnel).' : 'Needs a TLS certificate. Re-run the installer to create one.', !d.cert),
+      udpCard),
+    h('div', { class: 'section-gap' }, save),
+    h('div', { class: 'card section-gap' }, cardTitle('server', 'Fixed ports'), fixed.root,
+      h('p', { class: 'hint', text: 'Applying restarts the changed services, so connected users reconnect. If WebSocket is off but WebSocket (TLS) is on, the proxy listens on the internal link only.' })));
 }
 
 /* ------------------------------------------------------------------ users */
@@ -3752,7 +4723,7 @@ else
 fi
 
 # ---------- menu ----------
-echo -e "${YELLOW}[10/10] Installing menu...${NC}"
+echo -e "${YELLOW}[10/12] Installing menu...${NC}"
 cat > /usr/local/bin/wsmenu << 'MENU_EOF'
 #!/bin/bash
 # SSH over WebSocket user manager - Script by Coldplay
@@ -3767,7 +4738,6 @@ WS_PORT=$(cat /etc/sshws/ws_port 2>/dev/null || echo off)
 WSS_PORT=$(cat /etc/sshws/wss_port 2>/dev/null || echo off)
 DOMAIN=$(cat /etc/sshws/domain 2>/dev/null)
 UDPGW=$(cat /etc/sshws/udpgw_port 2>/dev/null)
-XUI_VERSION=v2.9.3
 
 if [[ $EUID -ne 0 ]]; then
     echo -e "${RED}Run as root.${NC}"
@@ -4117,31 +5087,25 @@ panel_menu() {
     pause
 }
 
-install_xui() {
+install_xray() {
     header
-    echo -e " ${YELLOW}--- Xray (3x-ui ${XUI_VERSION}) ---${NC}"
+    echo -e " ${YELLOW}--- Xray-core (inbound manager) ---${NC}"
     echo
-    if [[ -x /usr/local/x-ui/x-ui ]]; then
-        echo -e " 3x-ui is already installed. Manage it with: ${WHITE}x-ui${NC}"
-        echo -e " Open the ${WHITE}Xray Manager${NC} page in the web panel for its URL."
+    if [[ -x /usr/local/bin/xray ]]; then
+        echo -e " Xray-core is already installed: ${WHITE}$(/usr/local/bin/xray version 2>/dev/null | head -n1)${NC}"
+        echo -e " Manage inbounds in the web panel: ${WHITE}Xray Manager${NC}."
         pause; return
     fi
-    echo " The 3x-ui installer asks its own questions (panel port, SSL)."
-    echo " If port 80 is used by the WebSocket proxy, skip SSL or use a custom certificate."
+    echo " This downloads Xray-core with the official installer."
+    echo " Inbounds and clients are then managed in the web panel (Xray Manager)."
     echo
-    read -r -p " Install 3x-ui ${XUI_VERSION} now? [y/N]: " c
+    read -r -p " Install Xray-core now? [y/N]: " c
     if [[ ! $c =~ ^[Yy]$ ]]; then
         echo " Cancelled."
         pause; return
     fi
     echo
-    bash <(curl -Ls "https://raw.githubusercontent.com/mhsanaei/3x-ui/${XUI_VERSION}/install.sh") "${XUI_VERSION}"
-    echo
-    if [[ -x /usr/local/x-ui/x-ui ]]; then
-        echo -e " ${GREEN}3x-ui installed.${NC} Open the Xray Manager page in the web panel."
-    else
-        echo -e " ${RED}3x-ui does not seem to be installed. Check the messages above.${NC}"
-    fi
+    python3 /usr/local/bin/ssh-manager-panel.py install-xray
     pause
 }
 
@@ -4206,7 +5170,7 @@ service_status() {
     echo -e " ${YELLOW}--- Services ---${NC}"
     echo
     local s
-    for s in ws-proxy ws-tls ssh udpgw ws-connlimit ws-panel x-ui; do
+    for s in ws-proxy ws-tls ssh udpgw ws-connlimit ws-panel ws-xray; do
         if systemctl is-active --quiet "$s" 2>/dev/null || { [[ $s == ssh ]] && systemctl is-active --quiet sshd 2>/dev/null; }; then
             echo -e " $s : ${GREEN}running${NC}"
         else
@@ -4255,7 +5219,7 @@ while true; do
     echo -e " ${GREEN}10)${NC} Change speed limit"
     echo -e " ${GREEN}11)${NC} Torrent blocking on/off"
     echo -e " ${GREEN}12)${NC} Web panel (URL / password)"
-    echo -e " ${GREEN}13)${NC} Install Xray (3x-ui ${XUI_VERSION})"
+    echo -e " ${GREEN}13)${NC} Install Xray-core (inbound manager)"
     echo -e "  ${RED}0)${NC} Exit"
     echo
     read -r -p " Select option: " opt
@@ -4272,13 +5236,45 @@ while true; do
         10) change_speed ;;
         11) torrent_toggle ;;
         12) panel_menu ;;
-        13) install_xui ;;
+        13) install_xray ;;
         0) clear; exit 0 ;;
         *) echo -e " ${RED}Invalid option.${NC}"; sleep 1 ;;
     esac
 done
 MENU_EOF
 chmod +x /usr/local/bin/wsmenu
+
+# ---------- Xray-core ----------
+echo -e "${YELLOW}[11/12] Installing Xray-core...${NC}"
+XRAY_OK=0
+if [[ -x /usr/local/bin/xray ]]; then
+    XRAY_OK=1
+    echo -e "  Already installed."
+else
+    if curl -fsSL -m 60 https://github.com/XTLS/Xray-install/raw/main/install-release.sh -o /tmp/xray-install.sh \
+       && bash /tmp/xray-install.sh install >/tmp/xray-install.log 2>&1 && [[ -x /usr/local/bin/xray ]]; then
+        XRAY_OK=1
+    else
+        echo -e "${RED}  Xray-core could not be installed (see /tmp/xray-install.log).${NC}"
+        echo -e "${YELLOW}  Everything else is installed. Retry from the panel (Xray Manager) or menu option 13.${NC}"
+    fi
+    rm -f /tmp/xray-install.sh
+fi
+
+echo -e "${YELLOW}[12/12] Setting up the Xray inbound manager...${NC}"
+XRAY_VER=""
+if [[ $XRAY_OK == 1 ]]; then
+    systemctl disable --now xray >/dev/null 2>&1      # the installer's own service is not used
+    XRAY_INFO=$(SSH_PORT=$SSH_PORT python3 /usr/local/bin/ssh-manager-panel.py setup-xray 2>&1)
+    XRAY_VER=$(echo "$XRAY_INFO" | awk -F= '$1=="version"{print $2}')
+    if [[ -z $XRAY_VER ]]; then
+        echo -e "${RED}  Xray service setup failed: ${XRAY_INFO}${NC}"
+    else
+        echo -e "  Ready. Add inbounds in the panel: Xray Manager."
+    fi
+else
+    echo -e "  Skipped (Xray-core is not installed)."
+fi
 
 # "menu" shortcut, unless another script already owns that name
 MENU_CMD=wsmenu
@@ -4315,7 +5311,7 @@ fi
 [[ -n $DOMAIN ]] && echo -e " Domain        : ${WHITE}${DOMAIN}${NC}"
 echo -e " Certificate   : ${WHITE}${CERT_TYPE}${NC}"
 if [[ -z $UDPGW_PORT ]]; then
-    echo -e " UDPGW         : ${YELLOW}not enabled${NC} (choose a port in the panel)"
+    echo -e " UDPGW         : ${RED}not installed${NC}"
 elif systemctl is-active --quiet udpgw; then
     echo -e " UDPGW         : ${WHITE}127.0.0.1:${UDPGW_PORT}${NC} (reach it through the SSH tunnel)"
 else
@@ -4329,7 +5325,11 @@ else
     echo -e " Torrent block : ${RED}not active${NC} (run: torrent-block apply)"
 fi
 echo -e " Speed limits  : ${WHITE}per user (menu option 10)${NC}"
-echo -e " Xray (3x-ui)  : ${WHITE}install from the menu, option 13${NC}"
+if [[ -n $XRAY_VER ]]; then
+    echo -e " Xray-core     : ${WHITE}${XRAY_VER}${NC} (inbounds: panel > Xray Manager)"
+else
+    echo -e " Xray-core     : ${RED}not installed${NC} (retry: panel > Xray Manager, or menu option 13)"
+fi
 if [[ $PANEL_OK == 1 ]]; then
     PANEL_HOST=${DOMAIN:-$(curl -s -m 5 ifconfig.me 2>/dev/null)}
     [[ -z $PANEL_HOST ]] && PANEL_HOST=$(hostname -I | awk '{print $1}')
