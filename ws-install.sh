@@ -25,66 +25,6 @@ echo -e "${RED}             Script by Coldplay${NC}"
 echo -e "${CYAN}==============================================${NC}"
 echo
 
-# ---------- safe uninstall ----------
-cat_uninstaller() {
-    cat <<'UNINSTALL_EOF'
-#!/bin/bash
-set -u
-[[ $EUID -eq 0 ]] || { echo 'Run as root.'; exit 1; }
-echo 'Remove VPN Manager services and files? SSH accounts, OpenSSH, certificates and shared packages are retained.'
-echo 'Existing VPN connections will disconnect. Use ordinary SSH or the VPS console.'
-read -r -p 'Type UNINSTALL to confirm: ' answer </dev/tty || exit 1
-[[ $answer == UNINSTALL ]] || { echo 'Cancelled.'; exit 0; }
-umask 077
-backup=$(mktemp -d /root/sshws-backup.XXXXXXXX) || exit 1
-if [[ -d /etc/sshws ]]; then
-    cp -a /etc/sshws "$backup/" || exit 1
-fi
-if [[ -f /etc/security/limits.d/sshws.conf ]]; then
-    cp -a /etc/security/limits.d/sshws.conf "$backup/" || exit 1
-fi
-units=(ws-panel ws-xray ws-proxy ws-tls ws-connlimit ws-limit torrent-block udpgw)
-for unit in "${units[@]}"; do
-    [[ -f /etc/systemd/system/$unit.service ]] || continue
-    systemctl stop "$unit.service" || { echo "Could not stop $unit; uninstall incomplete."; exit 1; }
-    systemctl disable "$unit.service" || exit 1
-done
-# Clear rules before removing their helper scripts.
-for helper in ws-limit torrent-block; do
-    if [[ -x /usr/local/bin/$helper ]]; then
-        /usr/local/bin/$helper clear || { echo "Cleanup failed: $helper"; exit 1; }
-    fi
-done
-for unit in "${units[@]}"; do
-    rm -f "/etc/systemd/system/$unit.service" || exit 1
-done
-systemctl daemon-reload || exit 1
-# Remove only the banner directive pointing at our own file.
-if [[ -f /etc/ssh/sshd_config ]]; then
-    sed -i '\|^[[:space:]]*Banner[[:space:]]\+/etc/sshws/banner[[:space:]]*$|d' /etc/ssh/sshd_config || exit 1
-fi
-rm -f /etc/security/limits.d/sshws.conf /etc/sysctl.d/99-sshws.conf /etc/letsencrypt/renewal-hooks/deploy/sshws.sh || exit 1
-if [[ $(readlink /usr/local/bin/menu) == /usr/local/bin/wsmenu ]]; then
-    rm -f /usr/local/bin/menu || exit 1
-fi
-rm -f /usr/local/bin/{ws-proxy.py,ws-limit,ws-connlimit,torrent-block,ssh-manager-panel.py,wsmenu} || exit 1
-rm -rf /usr/local/share/ssh-manager /etc/sshws || exit 1
-rm -f /usr/local/bin/ws-uninstall || exit 1
-echo "VPN Manager uninstalled. Private configuration backup: $backup"
-echo 'Existing SSH settings, Xray binary, certificates and Linux accounts retained. Review SSH settings and certificate renewal hooks manually.'
-UNINSTALL_EOF
-}
-if [[ ${1:-} == --uninstall ]]; then
-    tmp=$(mktemp) || exit 1
-    cat_uninstaller > "$tmp" || exit 1
-    bash "$tmp"; rc=$?
-    rm -f "$tmp"
-    exit "$rc"
-fi
-if [[ $# -gt 0 ]]; then
-    echo 'Usage: bash ws-install.sh [--uninstall]'; exit 1
-fi
-
 # ---------- packages ----------
 echo -e "${YELLOW}[1/12] Installing packages...${NC}"
 export DEBIAN_FRONTEND=noninteractive
@@ -538,12 +478,8 @@ clear_all() {
     fw_clear
     for dev in "$(cat "$IFACE_FILE" 2>/dev/null)" "$(detect_iface)"; do
         [[ -z $dev ]] && continue
-        if tc qdisc show dev "$dev" | grep -q "^qdisc htb 1: root" && [[ -f $IFACE_FILE ]]; then
-            tc qdisc del dev "$dev" root 2>/dev/null
-        fi
-        if tc filter show dev "$dev" parent ffff: 2>/dev/null | grep -q "ifbws0"; then
-            tc qdisc del dev "$dev" ingress 2>/dev/null
-        fi
+        tc qdisc del dev "$dev" root 2>/dev/null
+        tc qdisc del dev "$dev" ingress 2>/dev/null
     done
     ip link del "$IFB" 2>/dev/null
     rm -f "$IFACE_FILE"
@@ -2136,7 +2072,9 @@ def xray_inbound_obj(ib, users):
             xs["host"] = ib["host"]
         stream["xhttpSettings"] = xs
     if ib["security"] == "tls":
-        tls = {"minVersion": "1.2", "certificates": [{"certificateFile": ib.get("cert_file") or PEM_FILE, "keyFile": ib.get("key_file") or PEM_FILE}]}
+        tls = {"certificates": [{"certificateFile": PEM_FILE, "keyFile": PEM_FILE}]}
+        if ib["host"]:
+            tls["serverName"] = ib["host"]
         stream["tlsSettings"] = tls
     return {"tag": f"in-{ib['id']}", "listen": "0.0.0.0", "port": ib["port"], "protocol": p,
             "settings": settings, "streamSettings": stream,
@@ -2200,9 +2138,9 @@ def xray_sync(cfg, eff):
         if not xray_installed():
             raise ApiError("Xray-core is not installed. Install it first.")
         os.makedirs(SSHWS_DIR, exist_ok=True)
-        tmp = os.path.splitext(XRAY_CONFIG)[0] + ".test.json"
+        tmp = XRAY_CONFIG + ".test"
         atomic_write(tmp, cfg, 0o600)
-        rc, out = run([XRAY_BIN, "run", "-test", "-format=json", "-config", tmp], timeout=30)
+        rc, out = run([XRAY_BIN, "run", "-test", "-config", tmp], timeout=30)
         if rc != 0:
             try:
                 os.remove(tmp)
@@ -2230,19 +2168,7 @@ def xray_sync(cfg, eff):
         run(["systemctl", "restart", "ws-xray"], timeout=30)
         time.sleep(1)
         if not xray_active():
-            if old_text:
-                atomic_write(XRAY_CONFIG, old_text, 0o600)
-            else:
-                try:
-                    os.remove(XRAY_CONFIG)
-                except OSError:
-                    pass
-            RUNNING["eff"] = None
-            if active and old_text:
-                run(["systemctl", "restart", "ws-xray"], timeout=30)
-            else:
-                run(["systemctl", "disable", "--now", "ws-xray"], timeout=30)
-            raise ApiError("Xray-core did not start; previous configuration restored. Check: journalctl -u ws-xray -n 30")
+            raise ApiError("Xray-core did not start. Check: journalctl -u ws-xray -n 30")
         RUNNING["eff"] = eff
 
 
@@ -2270,7 +2196,7 @@ def xray_link(ib, c, host):
     p, net, sec = ib["protocol"], ib["network"], ib["security"]
     label = f"{ib['remark']}-{c['email']}"
     name = urllib.parse.quote(label, safe="")
-    sni = ib.get("sni") or ib["host"] or host
+    sni = ib["host"] or host
     q = {"type": net, "security": sec}
     if p == "vless":
         q["encryption"] = "none"
@@ -2287,7 +2213,7 @@ def xray_link(ib, c, host):
         q["sni"] = sni
     query = urllib.parse.urlencode(q)
     if p == "vless":
-        return f"vless://{c['id']}@{host}:{ib['port']}?{query}#{name}"
+        return f"vless://{urllib.parse.quote(c['id'], safe='')}@{host}:{ib['port']}?{query}#{name}"
     if p == "trojan":
         return f"trojan://{urllib.parse.quote(c['id'], safe='')}@{host}:{ib['port']}?{query}#{name}"
     if p == "vmess":
@@ -2347,7 +2273,6 @@ def xray_overview():
             "id": ib["id"], "remark": ib["remark"], "enabled": ib.get("enabled", True), "port": ib["port"],
             "protocol": ib["protocol"], "network": ib["network"], "security": ib["security"],
             "host": ib["host"], "path": ib["path"], "service": ib["service"], "method": ib["method"],
-            "cert_file": ib.get("cert_file") or PEM_FILE, "key_file": ib.get("key_file") or PEM_FILE, "sni": ib.get("sni", ""),
             "up": iu["up"], "down": iu["down"], "all": iu["all_up"] + iu["all_down"],
             "counts": n, "clients": cl,
         })
@@ -2370,22 +2295,8 @@ def xray_fields(body, ib=None):
         raise ApiError("Unknown transport")
     if security not in ("none", "tls"):
         raise ApiError("Security must be none or tls")
-    cert_file = str(body.get("cert_file", (ib or {}).get("cert_file", "")) or PEM_FILE).strip()
-    key_file = str(body.get("key_file", (ib or {}).get("key_file", "")) or PEM_FILE).strip()
-    sni = str(body.get("sni", (ib or {}).get("sni", "")) or "").strip().lower()
-    if not HOST_RE.match(sni):
-        raise ApiError("SNI must be a domain name")
-    if security == "tls":
-        for path_value in (cert_file, key_file):
-            if not os.path.isabs(path_value) or not os.path.isfile(path_value) or not os.access(path_value, os.R_OK):
-                raise ApiError("TLS requires readable absolute certificate and private key file paths")
-        try:
-            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert_file, key_file)
-        except (OSError, ValueError):
-            raise ApiError("Cannot load TLS certificate and private key; check PEM format and matching key")
-        rc, _ = run(["openssl", "x509", "-in", cert_file, "-noout", "-checkend", "0"], timeout=10)
-        if rc != 0:
-            raise ApiError("TLS certificate is expired or invalid")
+    if security == "tls" and not os.path.exists(PEM_FILE):
+        raise ApiError("No TLS certificate was found. Re-run the installer to create one.")
     host = str(body.get("host", "") or "").strip().lower()
     if not HOST_RE.match(host):
         raise ApiError("Host must be a domain name")
@@ -2401,8 +2312,7 @@ def xray_fields(body, ib=None):
     if method not in SS_METHODS:
         raise ApiError("Unknown cipher")
     return {"remark": remark, "protocol": protocol, "port": port, "network": network, "security": security,
-            "host": host, "path": path, "service": service, "method": method,
-            "cert_file": cert_file, "key_file": key_file, "sni": sni}
+            "host": host, "path": path, "service": service, "method": method}
 
 
 def xray_check_port(store, port, self_id=None):
@@ -2426,7 +2336,31 @@ def xray_all_emails(store):
     return {c["email"] for ib in store["inbounds"] for c in ib["clients"]}
 
 
-def xray_make_client(store, protocol, email, quota=0, days=0):
+def xray_clean_id(protocol, cid, ib=None, skip_email=None):
+    """Client ID / password. For VLESS and VMess Xray takes a UUID or any text up to 30 characters
+    (it maps such text to a UUID itself), so a name like 'coldplay' is a valid ID."""
+    cid = str(cid).strip()
+    if not cid:
+        raise ApiError("The ID cannot be empty")
+    if len(cid) > 128 or any(ord(ch) < 32 or ord(ch) == 127 for ch in cid):
+        raise ApiError("The ID contains characters that are not allowed")
+    if protocol in ("vless", "vmess"):
+        n = len(cid.encode("utf-8"))
+        if 32 <= n <= 36:
+            try:
+                uuid.UUID(cid)
+            except ValueError:
+                raise ApiError("An ID of 32-36 characters must be a valid UUID. Use a UUID, or a short text of up to 30 characters")
+        elif n > 30:
+            raise ApiError("An ID that is not a UUID can be at most 30 characters")
+    if ib is not None:
+        for o in ib["clients"]:
+            if o["id"] == cid and o["email"] != skip_email:
+                raise ApiError("Another client in this inbound already uses this ID", 409)
+    return cid
+
+
+def xray_make_client(store, protocol, email, quota=0, days=0, cid=None, ib=None):
     email = (email or "").strip()
     if not email:
         used = xray_all_emails(store)
@@ -2438,7 +2372,10 @@ def xray_make_client(store, protocol, email, quota=0, days=0):
         raise ApiError("Client name: 1-48 characters, letters, digits, . _ -")
     if email in xray_all_emails(store):
         raise ApiError("That client name already exists", 409)
-    cid = str(uuid.uuid4()) if protocol in ("vless", "vmess") else rand_text(18, string.ascii_letters + string.digits)
+    if cid is None or str(cid).strip() == "":
+        cid = str(uuid.uuid4()) if protocol in ("vless", "vmess") else rand_text(18, string.ascii_letters + string.digits)
+    else:
+        cid = xray_clean_id(protocol, cid, ib)
     exp = (today() + datetime.timedelta(days=days)).isoformat() if days else ""
     return {"id": cid, "email": email, "enabled": True, "quota": quota, "expires": exp,
             "created": today().isoformat()}
@@ -2465,11 +2402,11 @@ def xray_add_inbound(body):
         f = xray_fields(body)
         xray_check_port(store, f["port"])
         ib = {"id": store["next_id"], "enabled": True, **f, "created": today().isoformat(), "clients": []}
-        ib["clients"].append(xray_make_client(store, f["protocol"], body.get("email")))
+        ib["clients"].append(xray_make_client(store, f["protocol"], body.get("email"), cid=body.get("id"), ib=ib))
         store["next_id"] += 1
         store["inbounds"].append(ib)
         xray_commit(store, old)
-    return {"ok": True, "id": ib["id"]}
+    return {"ok": True, "id": ib["id"], "email": ib["clients"][0]["email"]}
 
 
 def xray_update_inbound(iid, body):
@@ -2524,9 +2461,10 @@ def xray_add_client(iid, body):
         ib = xray_find(store, iid)
         quota = need_quota(body)
         days = need_int(body, "days", 0, 3650, 0)
-        ib["clients"].append(xray_make_client(store, ib["protocol"], body.get("email"), quota, days))
+        client = xray_make_client(store, ib["protocol"], body.get("email"), quota, days, cid=body.get("id"), ib=ib)
+        ib["clients"].append(client)
         xray_commit(store, xray_ports(store))
-    return {"ok": True}
+    return {"ok": True, "email": client["email"]}
 
 
 def xray_update_client(iid, email, body):
@@ -2541,6 +2479,9 @@ def xray_update_client(iid, email, body):
             if exp and not valid_date(exp):
                 raise ApiError("Expiry must be a date like 2026-12-31")
             c["expires"] = exp
+        new_id = str(body.get("id", "") or "").strip()
+        if new_id and new_id != c["id"]:
+            c["id"] = xray_clean_id(ib["protocol"], new_id, ib, c["email"])
         if body.get("regen"):
             c["id"] = str(uuid.uuid4()) if ib["protocol"] in ("vless", "vmess") else rand_text(18, string.ascii_letters + string.digits)
         xray_commit(store, xray_ports(store))
@@ -3592,8 +3533,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent
 .proto .psub, .proto .pstat { font-size: 13px; color: var(--muted); }
 .proto .pstat { margin-top: 6px; }
 .proto .pstat.on { color: var(--good); }
-.tabbar { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
-.ssh-port-tab { font-weight: 700; padding: 12px 22px; border: 2px solid var(--accent); }
+.tabbar { display: flex; gap: 8px; margin-bottom: 16px; }
 .port-row { display: grid; grid-template-columns: 1fr 160px; gap: 16px; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--border); }
 .port-label { display: flex; gap: 10px; align-items: flex-start; }
 .port-name { font-weight: 600; }
@@ -3668,6 +3608,7 @@ const ICONS = {
   settings: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
   minus: '<line x1="5" y1="12" x2="19" y2="12"/>',
+  qr: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v3M14 20h3M20 20h1"/>',
   plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
   trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
@@ -4086,6 +4027,234 @@ function pagePlanned(root, key) {
 
 /* ------------------------------------------------------------------ Xray inbounds */
 
+/* ------------------------------------------------------------------ QR code (byte mode, versions 1-20, no external library) */
+
+const QR = (() => {
+  const TAB = {
+    L: { fmt: 1, cw: [-1, 7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28],
+         nb: [-1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8] },
+    M: { fmt: 0, cw: [-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26],
+         nb: [-1, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16] },
+  };
+  const rawModules = (v) => {
+    let r = (16 * v + 128) * v + 64;
+    if (v >= 2) { const n = Math.floor(v / 7) + 2; r -= (25 * n - 10) * n - 55; if (v >= 7) r -= 36; }
+    return r;
+  };
+  const dataCodewords = (v, e) => Math.floor(rawModules(v) / 8) - TAB[e].cw[v] * TAB[e].nb[v];
+  const mul = (x, y) => { let z = 0; for (let i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >>> 7) * 0x11D); z ^= ((y >>> i) & 1) * x; } return z; };
+  const rsDivisor = (deg) => {
+    const res = new Array(deg).fill(0); res[deg - 1] = 1;
+    let root = 1;
+    for (let i = 0; i < deg; i++) {
+      for (let j = 0; j < deg; j++) { res[j] = mul(res[j], root); if (j + 1 < deg) res[j] ^= res[j + 1]; }
+      root = mul(root, 2);
+    }
+    return res;
+  };
+  const rsRemainder = (data, div) => {
+    const res = new Array(div.length).fill(0);
+    for (const b of data) {
+      const f = b ^ res.shift(); res.push(0);
+      div.forEach((c, i) => { res[i] ^= mul(c, f); });
+    }
+    return res;
+  };
+  const bit = (x, i) => ((x >>> i) & 1) !== 0;
+
+  function interleave(data, ver, e) {
+    const nb = TAB[e].nb[ver], eccLen = TAB[e].cw[ver];
+    const raw = Math.floor(rawModules(ver) / 8);
+    const shortBlocks = nb - (raw % nb), shortLen = Math.floor(raw / nb);
+    const blocks = [], div = rsDivisor(eccLen);
+    for (let i = 0, k = 0; i < nb; i++) {
+      const len = shortLen - eccLen + (i < shortBlocks ? 0 : 1);
+      const dat = data.slice(k, k + len); k += len;
+      const ecc = rsRemainder(dat, div);
+      if (i < shortBlocks) dat.push(0);
+      blocks.push(dat.concat(ecc));
+    }
+    const out = [];
+    for (let i = 0; i < blocks[0].length; i++) {
+      blocks.forEach((blk, j) => { if (i !== shortLen - eccLen || j >= shortBlocks) out.push(blk[i]); });
+    }
+    return out;
+  }
+
+  function penalty(m, size) {
+    let score = 0, dark = 0;
+    const lines = [];
+    for (let y = 0; y < size; y++) lines.push(m[y].map((c) => (c ? '1' : '0')).join(''));
+    for (let x = 0; x < size; x++) { let s = ''; for (let y = 0; y < size; y++) s += m[y][x] ? '1' : '0'; lines.push(s); }
+    for (const s of lines) {
+      (s.match(/0{5,}|1{5,}/g) || []).forEach((r) => { score += 3 + r.length - 5; });
+      for (const p of ['00001011101', '10111010000']) { let i = -1; while ((i = s.indexOf(p, i + 1)) >= 0) score += 40; }
+    }
+    for (let y = 0; y < size - 1; y++) {
+      for (let x = 0; x < size - 1; x++) {
+        const c = m[y][x];
+        if (c === m[y][x + 1] && c === m[y + 1][x] && c === m[y + 1][x + 1]) score += 3;
+      }
+    }
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (m[y][x]) dark++;
+    const total = size * size;
+    score += Math.max(0, Math.ceil(Math.abs(dark * 20 - total * 10) / total) - 1) * 10;
+    return score;
+  }
+
+  function encode(text) {
+    const bytes = Array.from(new TextEncoder().encode(text));
+    let ver = 0, ecc = '';
+    search: for (let v = 1; v <= 20; v++) {
+      for (const e of ['M', 'L']) {
+        if (4 + (v <= 9 ? 8 : 16) + bytes.length * 8 <= dataCodewords(v, e) * 8) { ver = v; ecc = e; break search; }
+      }
+    }
+    if (!ver) return null;
+    const bits = [];
+    const put = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+    put(4, 4); put(bytes.length, ver <= 9 ? 8 : 16); bytes.forEach((b) => put(b, 8));
+    const cap = dataCodewords(ver, ecc) * 8;
+    put(0, Math.min(4, cap - bits.length));
+    while (bits.length % 8) bits.push(0);
+    for (let pad = 0xEC; bits.length < cap; pad ^= 0xEC ^ 0x11) put(pad, 8);
+    const data = [];
+    for (let i = 0; i < bits.length; i += 8) { let b = 0; for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j]; data.push(b); }
+    const all = interleave(data, ver, ecc);
+
+    const size = ver * 4 + 17;
+    const mod = Array.from({ length: size }, () => new Array(size).fill(false));
+    const fn = Array.from({ length: size }, () => new Array(size).fill(false));
+    const setFn = (x, y, dark) => { mod[y][x] = dark; fn[y][x] = true; };
+
+    const finder = (cx, cy) => {
+      for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+        const d = Math.max(Math.abs(dx), Math.abs(dy)), x = cx + dx, y = cy + dy;
+        if (x >= 0 && x < size && y >= 0 && y < size) setFn(x, y, d !== 2 && d !== 4);
+      }
+    };
+    const align = (cx, cy) => {
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) setFn(cx + dx, cy + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+    };
+    const formatBits = (mask) => {
+      const d = (TAB[ecc].fmt << 3) | mask;
+      let rem = d;
+      for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+      const bits15 = ((d << 10) | rem) ^ 0x5412;
+      for (let i = 0; i <= 5; i++) setFn(8, i, bit(bits15, i));
+      setFn(8, 7, bit(bits15, 6)); setFn(8, 8, bit(bits15, 7)); setFn(7, 8, bit(bits15, 8));
+      for (let i = 9; i < 15; i++) setFn(14 - i, 8, bit(bits15, i));
+      for (let i = 0; i < 8; i++) setFn(size - 1 - i, 8, bit(bits15, i));
+      for (let i = 8; i < 15; i++) setFn(8, size - 15 + i, bit(bits15, i));
+      setFn(8, size - 8, true);
+    };
+
+    for (let i = 0; i < size; i++) { setFn(6, i, i % 2 === 0); setFn(i, 6, i % 2 === 0); }
+    finder(3, 3); finder(size - 4, 3); finder(3, size - 4);
+    if (ver > 1) {
+      const n = Math.floor(ver / 7) + 2;
+      const step = Math.ceil((ver * 4 + 4) / (n * 2 - 2)) * 2;
+      const pos = [6];
+      for (let p = size - 7; pos.length < n; p -= step) pos.splice(1, 0, p);
+      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+        if (!((i === 0 && j === 0) || (i === 0 && j === n - 1) || (i === n - 1 && j === 0))) align(pos[i], pos[j]);
+      }
+    }
+    formatBits(0);
+    if (ver >= 7) {
+      let rem = ver;
+      for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1F25);
+      const vb = (ver << 12) | rem;
+      for (let i = 0; i < 18; i++) {
+        const a = size - 11 + (i % 3), b = Math.floor(i / 3), c = bit(vb, i);
+        setFn(a, b, c); setFn(b, a, c);
+      }
+    }
+
+    let k = 0;
+    for (let right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let vert = 0; vert < size; vert++) {
+        for (let j = 0; j < 2; j++) {
+          const x = right - j, up = ((right + 1) & 2) === 0, y = up ? size - 1 - vert : vert;
+          if (!fn[y][x] && k < all.length * 8) { mod[y][x] = bit(all[k >>> 3], 7 - (k & 7)); k++; }
+        }
+      }
+    }
+
+    const mask = (m) => {
+      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+        let inv;
+        switch (m) {
+          case 0: inv = (x + y) % 2 === 0; break;
+          case 1: inv = y % 2 === 0; break;
+          case 2: inv = x % 3 === 0; break;
+          case 3: inv = (x + y) % 3 === 0; break;
+          case 4: inv = (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0; break;
+          case 5: inv = ((x * y) % 2) + ((x * y) % 3) === 0; break;
+          case 6: inv = (((x * y) % 2) + ((x * y) % 3)) % 2 === 0; break;
+          default: inv = (((x + y) % 2) + ((x * y) % 3)) % 2 === 0;
+        }
+        if (inv && !fn[y][x]) mod[y][x] = !mod[y][x];
+      }
+    };
+    let best = 0, bestScore = Infinity;
+    for (let m = 0; m < 8; m++) {
+      mask(m); formatBits(m);
+      const s = penalty(mod, size);
+      if (s < bestScore) { best = m; bestScore = s; }
+      mask(m);
+    }
+    mask(best); formatBits(best);
+    return { size, modules: mod, version: ver, ecc };
+  }
+
+  return { encode };
+})();
+
+function qrCanvas(text) {
+  const q = QR.encode(text);
+  if (!q) return null;
+  const quiet = 4, scale = Math.max(4, Math.floor(480 / (q.size + quiet * 2)));
+  const px = (q.size + quiet * 2) * scale;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = px;
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, px, px);
+  ctx.fillStyle = '#000';
+  for (let y = 0; y < q.size; y++) for (let x = 0; x < q.size; x++) if (q.modules[y][x]) ctx.fillRect((x + quiet) * scale, (y + quiet) * scale, scale, scale);
+  cv.style.cssText = 'width:100%;max-width:340px;height:auto;border-radius:10px;image-rendering:pixelated;background:#fff';
+  return cv;
+}
+
+function newUuid() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+  const x = Array.from(b, (v) => v.toString(16).padStart(2, '0')).join('');
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
+}
+
+function showQr(ib, c) {
+  const cv = qrCanvas(c.link);
+  const body = h('div', { style: 'text-align:center' },
+    cv || h('div', { class: 'callout', text: 'This link is too long for a QR code. Use "Copy link" instead.' }),
+    cv ? h('p', { class: 'hint', text: 'Scan it with your client app (v2rayNG, Hiddify, Streisand ...) to import the connection.' }) : null,
+    h('div', { class: 'copy-box', style: 'text-align:left' }, h('code', { class: 'mono', text: c.link }),
+      h('button', { class: 'btn btn-sm icon-btn', type: 'button', 'aria-label': 'Copy link', onclick: () => copyText(c.link) }, icon('copy'))));
+  const buttons = [btn('Copy link', '', () => copyText(c.link), 'copy')];
+  if (cv) buttons.push(btn('Download PNG', '', () => {
+    cv.toBlob((blob) => {
+      const a = h('a', { href: URL.createObjectURL(blob), download: `${ib.remark}-${c.email}.png` });
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    });
+  }, 'download'));
+  buttons.push(closeBtn('Done'));
+  openModal(`QR code - ${c.email}`, body, buttons);
+}
+
 const XRAY_PROTOS = [['vless', 'VLESS'], ['vmess', 'VMess'], ['trojan', 'Trojan'], ['shadowsocks', 'Shadowsocks']];
 const XRAY_NETS = [['tcp', 'TCP'], ['ws', 'WebSocket'], ['grpc', 'gRPC'], ['xhttp', 'XHTTP']];
 
@@ -4211,6 +4380,7 @@ async function pageXray(root) {
         c.quota_bytes > 0 ? h('span', { class: 'muted', text: ` / ${fmtBytes(c.quota_bytes)}` }) : null),
       h('td', { text: fmtBytes(c.all) }), h('td', { text: exp }),
       h('td', null, h('div', { class: 'actions' },
+        act('qr', 'Show QR code', () => showQr(ib, c)),
         act('copy', 'Copy connection link', () => copyText(c.link)),
         act('edit', 'Edit client', () => clientModal(ib, c)),
         act(c.enabled ? 'pause' : 'play', c.enabled ? 'Disable client' : 'Enable client', () => post(`${base}/toggle`)),
@@ -4236,72 +4406,80 @@ async function pageXray(root) {
     proto.disabled = edit;
     const port = h('input', { class: 'input', type: 'number', min: '1', max: '65535', value: String(f.port) });
     const net = selectEl(XRAY_NETS, f.network);
-    const sec = selectEl([['none', 'None'], ['tls', 'TLS']], f.security);
+    const sec = selectEl([['none', 'None'], ['tls', d.cert ? 'TLS' : 'TLS (no certificate)']], f.security);
     const host = h('input', { class: 'input', autocomplete: 'off', placeholder: 'optional', value: f.host });
     const path = h('input', { class: 'input mono', value: f.path });
     const service = h('input', { class: 'input mono', value: f.service });
     const method = selectEl(d.ss_methods.map((m) => [m, m]), f.method);
-    const certFile = h('input', { class: 'input mono', value: f.cert_file || '', placeholder: '/etc/letsencrypt/live/example.com/fullchain.pem' });
-    const keyFile = h('input', { class: 'input mono', value: f.key_file || '', placeholder: '/etc/letsencrypt/live/example.com/privkey.pem' });
-    const sni = h('input', { class: 'input', value: f.sni || '', placeholder: 'example.com' });
-    const tlsFields = h('div', { class: 'card section-gap' }, field('TLS certificate file', certFile, 'Absolute PEM path; blank uses panel certificate.'), field('TLS private key file', keyFile, 'Absolute PEM path; blank uses panel certificate.'), field('TLS SNI', sni, 'Client server name; blank uses Host or panel address.'));
     const fPath = field('Path', path), fSvc = field('gRPC service name', service), fMethod = field('Cipher', method);
     const sync = () => {
       const ss = proto.value === 'shadowsocks';
       if (ss) { net.value = 'tcp'; sec.value = 'none'; }
       net.disabled = ss; sec.disabled = ss;
-      tlsFields.classList.toggle('hidden', sec.value !== 'tls');
       fPath.classList.toggle('hidden', !(net.value === 'ws' || net.value === 'xhttp'));
       fSvc.classList.toggle('hidden', net.value !== 'grpc');
       fMethod.classList.toggle('hidden', !ss);
     };
-    [proto, net, sec].forEach((el) => el.addEventListener('change', sync));
+    [proto, net].forEach((el) => el.addEventListener('change', sync));
     sync();
     const body = h('div', null,
       field('Remark', remark),
       h('div', { class: 'grid-2' }, field('Protocol', proto, edit ? 'The protocol cannot change after creation.' : ''),
         field('Port', h('div', { class: 'input-row' }, port, h('button', { class: 'btn', type: 'button', onclick: () => { port.value = String(randPort()); } }, 'Random')))),
       h('div', { class: 'grid-2' }, field('Transport', net), field('Security', sec)),
-      fMethod, field('Transport Host', host, 'Optional transport host; also used as fallback SNI.'), fPath, fSvc, tlsFields, err);
+      fMethod, field('Host / SNI', host, 'WebSocket Host header and TLS server name. Optional.'), fPath, fSvc, err);
     openModal(edit ? `Edit ${f.remark}` : 'Add inbound', body, [closeBtn('Cancel'), btn(edit ? 'Save changes' : 'Create inbound', 'btn-primary', async (close, b) => {
       err.textContent = '';
       b.disabled = true;
       try {
-        const payload = { remark: remark.value, protocol: proto.value, port: Number(port.value), network: net.value, security: sec.value, host: host.value, path: path.value, service: service.value, method: method.value, cert_file: certFile.value, key_file: keyFile.value, sni: sni.value };
-        await api(edit ? `/xray/inbounds/${ib.id}/update` : '/xray/inbounds', { method: 'POST', body: payload });
+        const payload = { remark: remark.value, protocol: proto.value, port: Number(port.value), network: net.value, security: sec.value, host: host.value, path: path.value, service: service.value, method: method.value };
+        const r = await api(edit ? `/xray/inbounds/${ib.id}/update` : '/xray/inbounds', { method: 'POST', body: payload });
         close();
         toast(edit ? 'Inbound updated' : 'Inbound created', 'good');
+        if (!edit) expanded.add(r.id);
         await load();
+        if (!edit) openQrFor(r.id, r.email);
       } catch (e) { err.textContent = e.message; b.disabled = false; }
     }, edit ? null : 'plus')]);
   }
 
+  function openQrFor(iid, email) {
+    const ib = d.inbounds.find((x) => x.id === iid);
+    const c = ib && ib.clients.find((x) => x.email === email);
+    if (ib && c) showQr(ib, c);
+  }
+
   function clientModal(ib, c) {
     const edit = !!c;
+    const uuidLike = ib.protocol === 'vless' || ib.protocol === 'vmess';
     const err = h('div', { class: 'form-error' });
     const email = h('input', { class: 'input', autocomplete: 'off', placeholder: 'Leave empty for a random name', value: c ? c.email : '' });
     email.disabled = edit;
+    const cid = h('input', { class: 'input mono', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'none', placeholder: edit ? '' : (uuidLike ? 'Leave empty for a random UUID' : 'Leave empty for a random password'), value: c ? c.id : '' });
+    const gen = h('button', { class: 'btn', type: 'button', onclick: () => { cid.value = uuidLike ? newUuid() : genPassword(18); } }, icon('key'), 'Generate');
     const quota = h('input', { class: 'input', type: 'number', min: '0', step: 'any', value: String(c ? c.quota_gb : 0) });
     const quick = [50, 100, 200, 500].map((g) => h('button', { class: 'btn btn-sm', type: 'button', onclick: () => { quota.value = String(g); } }, `${g} GB`));
     quick.push(h('button', { class: 'btn btn-sm', type: 'button', onclick: () => { quota.value = '0'; } }, 'Unlimited'));
     const days = h('input', { class: 'input', type: 'number', min: '0', max: '3650', value: '30' });
     const exp = h('input', { class: 'input', type: 'date', value: c ? c.expires : '' });
-    const regen = h('input', { type: 'checkbox' });
     const body = h('div', null,
       field('Client name', email, edit ? 'The name cannot change (traffic is counted by name).' : ''),
+      field(uuidLike ? 'ID (UUID)' : 'Password', h('div', { class: 'input-row' }, cid, gen),
+        uuidLike ? 'A full UUID, or any text up to 30 characters (for example: coldplay). Changing it breaks the old link.' : 'Any text. Changing it breaks the old link.'),
       field('Data limit (GB)', h('div', null, quota, h('div', { class: 'quick' }, quick)), '0 = unlimited. The client is blocked when upload + download reaches it.'),
-      edit ? field('Expiry date', exp, 'Empty = never expires.') : field('Valid for (days)', days, '0 = never expires.'),
-      edit ? h('label', { class: 'hint', style: 'display:flex;gap:8px;align-items:center;margin-bottom:14px' }, regen, 'Generate a new ID / password (the old link stops working)') : null, err);
+      edit ? field('Expiry date', exp, 'Empty = never expires.') : field('Valid for (days)', days, '0 = never expires.'), err);
     openModal(edit ? `Edit ${c.email}` : `Add client to ${ib.remark}`, body, [closeBtn('Cancel'), btn(edit ? 'Save changes' : 'Add client', 'btn-primary', async (close, b) => {
       err.textContent = '';
       b.disabled = true;
       try {
-        if (edit) await api(`/xray/inbounds/${ib.id}/clients/${encodeURIComponent(c.email)}/update`, { method: 'POST', body: { quota_gb: Number(quota.value), expires: exp.value, regen: regen.checked } });
-        else await api(`/xray/inbounds/${ib.id}/clients`, { method: 'POST', body: { email: email.value.trim(), quota_gb: Number(quota.value), days: Number(days.value) } });
+        let r;
+        if (edit) r = await api(`/xray/inbounds/${ib.id}/clients/${encodeURIComponent(c.email)}/update`, { method: 'POST', body: { id: cid.value.trim(), quota_gb: Number(quota.value), expires: exp.value } });
+        else r = await api(`/xray/inbounds/${ib.id}/clients`, { method: 'POST', body: { email: email.value.trim(), id: cid.value.trim(), quota_gb: Number(quota.value), days: Number(days.value) } });
         close();
         toast(edit ? 'Client updated' : 'Client added', 'good');
         expanded.add(ib.id);
         await load();
+        if (!edit) openQrFor(ib.id, r.email);
       } catch (e) { err.textContent = e.message; b.disabled = false; }
     })]);
   }
@@ -4324,7 +4502,7 @@ async function pageXray(root) {
 async function pageSsh(root) {
   let tab = state.sshTab || 'accounts';
   const body = h('div');
-  const tabs = [['accounts', 'Accounts'], ['ports', 'SSH Port Settings']];
+  const tabs = [['accounts', 'Accounts'], ['ports', 'Ports']];
   const show = () => {
     stopTimers();
     body.replaceChildren(h('div', { class: 'center-load' }, h('span', { class: 'spinner' })));
@@ -4333,7 +4511,7 @@ async function pageSsh(root) {
     });
   };
   const chips = tabs.map(([k, label]) => {
-    const c = h('button', { class: 'chip' + (k === 'ports' ? ' ssh-port-tab' : '') + (k === tab ? ' active' : ''), type: 'button', text: label });
+    const c = h('button', { class: 'chip' + (k === tab ? ' active' : ''), type: 'button', text: label });
     c.addEventListener('click', () => {
       tab = k; state.sshTab = k;
       chips.forEach((x, i) => x.classList.toggle('active', tabs[i][0] === k));
@@ -4820,9 +4998,6 @@ fi
 
 # ---------- menu ----------
 echo -e "${YELLOW}[10/12] Installing menu...${NC}"
-cat_uninstaller > /usr/local/bin/ws-uninstall
-chmod 700 /usr/local/bin/ws-uninstall
-
 cat > /usr/local/bin/wsmenu << 'MENU_EOF'
 #!/bin/bash
 # SSH over WebSocket user manager - Script by Coldplay
@@ -5319,7 +5494,6 @@ while true; do
     echo -e " ${GREEN}11)${NC} Torrent blocking on/off"
     echo -e " ${GREEN}12)${NC} Web panel (URL / password)"
     echo -e " ${GREEN}13)${NC} Install Xray-core (inbound manager)"
-    echo -e " ${RED}14)${NC} Uninstall VPN Manager"
     echo -e "  ${RED}0)${NC} Exit"
     echo
     read -r -p " Select option: " opt
@@ -5337,7 +5511,6 @@ while true; do
         11) torrent_toggle ;;
         12) panel_menu ;;
         13) install_xray ;;
-        14) /usr/local/bin/ws-uninstall; exit $? ;;
         0) clear; exit 0 ;;
         *) echo -e " ${RED}Invalid option.${NC}"; sleep 1 ;;
     esac
