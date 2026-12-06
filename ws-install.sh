@@ -51,8 +51,8 @@ if [[ -d /etc/wireguard ]]; then
     cp -a /etc/wireguard "$backup/" || exit 1
 fi
 units=(ws-panel ws-xray ws-proxy ws-tls ws-connlimit ws-limit torrent-block udpgw ws-ovpn-udp ws-ovpn-tcp ws-ovpn-relay ws-ovpn-tls ws-ovpn-nat ws-slowdns ws-udpcustom ws-awg ws-wg ws-slipstream)
-systemctl disable --now ws-autoreboot.timer torrent-block-watch.timer >/dev/null 2>&1
-rm -f /etc/systemd/system/ws-autoreboot.timer /etc/systemd/system/ws-autoreboot.service /etc/systemd/system/torrent-block-watch.timer /etc/systemd/system/torrent-block-watch.service
+systemctl disable --now ws-autoreboot.timer torrent-block-watch.timer ws-udpcustom-watch.timer >/dev/null 2>&1
+rm -f /etc/systemd/system/ws-udpcustom-watch.timer /etc/systemd/system/ws-udpcustom-watch.service /etc/systemd/system/ws-autoreboot.timer /etc/systemd/system/ws-autoreboot.service /etc/systemd/system/torrent-block-watch.timer /etc/systemd/system/torrent-block-watch.service
 for unit in "${units[@]}"; do
     [[ -f /etc/systemd/system/$unit.service ]] || continue
     systemctl stop "$unit.service" || { echo "Could not stop $unit; uninstall incomplete."; exit 1; }
@@ -7581,7 +7581,7 @@ echo -e "${YELLOW}[15/18] Installing UDP Custom...${NC}"
 UDPC_OK=0
 UDPC_COMMIT=1a2fd5e331ba864d65860a4b9d65ef83122eee26
 UDPC_LISTEN=36712
-UDPC_RANGE=25000-25499
+UDPC_RANGE=1-65500
 if [[ ! -x /usr/local/bin/udp-custom-server ]]; then
     apt-get install -y --no-install-recommends git ca-certificates >/dev/null 2>&1
     if ensure_modern_go; then
@@ -7620,11 +7620,24 @@ with os.fdopen(fd, "w") as f:
     json.dump(cfg, f, indent=2)
 PY
     fi
+    python3 - << 'PY'
+import json
+p = "/etc/sshws/udpcustom/config.json"
+try:
+    c = json.load(open(p))
+    if c.get("port_range") == "25000-25499":
+        c["port_range"] = "1-65500"
+        json.dump(c, open(p, "w"), indent=2)
+except Exception:
+    pass
+PY
     cat > /usr/local/bin/udpcustom-nat << 'UDPC_NAT_EOF'
 #!/bin/bash
-# Redirects the public UDP Custom port range to the local server port - Script by Coldplay
+# Redirects the public UDP Custom port range (default 1-65500) to the local server port - Script by Coldplay
+# Ports used by anything else (listening services, WireGuard, DNS tunnels, OpenVPN, ...) are skipped automatically.
 CHAIN=WSUDPC
 CFG=/etc/sshws/udpcustom/config.json
+STATE=/run/udpcustom-nat.state
 RANGE=$(python3 -c 'import json;print(json.load(open("'$CFG'")).get("port_range",""))' 2>/dev/null)
 LISTEN=$(python3 -c 'import json;print(json.load(open("'$CFG'")).get("listen",":36712").split(":")[-1])' 2>/dev/null)
 clear_rules() {
@@ -7634,18 +7647,62 @@ clear_rules() {
         $ipt -t nat -F $CHAIN 2>/dev/null; $ipt -t nat -X $CHAIN 2>/dev/null
     done
 }
-case "$1" in
-apply)
+skip_ports() {   # UDP ports that must not be redirected (one per line)
+    {
+        echo -e "53\n67\n68\n123\n$LISTEN"
+        ss -H -lnu 2>/dev/null | awk '{n=split($5,a,":"); print a[n]}'
+        python3 - << 'PY' 2>/dev/null
+import json
+def j(p):
+    try:
+        return json.load(open(p))
+    except Exception:
+        return {}
+def env(p):
+    d = {}
+    try:
+        for l in open(p):
+            if "=" in l:
+                k, v = l.strip().split("=", 1); d[k] = v
+    except OSError:
+        pass
+    return d
+for f in ("slowdns.json", "slipstream.json"):
+    d = j("/etc/sshws/" + f)
+    if d.get("domain"):
+        print(d.get("public_port", "53"))
+for p, k in (("/etc/sshws/awg/params.env", "AWG_PORT"), ("/etc/sshws/wg/params.env", "WG_PORT")):
+    v = env(p).get(k)
+    if v:
+        print(v)
+u = j("/etc/sshws/ovpn.json").get("ports", {}).get("udp")
+if u:
+    print(u)
+PY
+    } | grep -E '^[0-9]+$' | sort -un
+}
+build() {
+    [[ $RANGE =~ ^([0-9]+)-([0-9]+)$ ]] || return 0
+    local lo=${BASH_REMATCH[1]} hi=${BASH_REMATCH[2]} skip p ipt
+    skip=$(skip_ports | awk -v lo="$lo" -v hi="$hi" '$1>=lo && $1<=hi')
     clear_rules
-    [[ $RANGE =~ ^([0-9]+)-([0-9]+)$ ]] || exit 0
     for ipt in iptables ip6tables; do
         command -v $ipt >/dev/null 2>&1 || continue
         $ipt -t nat -N $CHAIN 2>/dev/null || continue
-        $ipt -t nat -A $CHAIN -p udp --dport "${BASH_REMATCH[1]}:${BASH_REMATCH[2]}" -j REDIRECT --to-ports "$LISTEN"
+        for p in $skip; do $ipt -t nat -A $CHAIN -p udp --dport "$p" -j RETURN; done
+        $ipt -t nat -A $CHAIN -p udp --dport "$lo:$hi" -j REDIRECT --to-ports "$LISTEN"
         $ipt -t nat -I PREROUTING 1 -j $CHAIN
-    done ;;
-clear) clear_rules ;;
-*) echo "usage: udpcustom-nat apply|clear"; exit 1 ;;
+    done
+    echo "$RANGE $LISTEN $(echo $skip)" > $STATE
+}
+case "$1" in
+apply) build ;;
+watch)   # cheap: only rebuild when the set of used ports changed
+    [[ $RANGE =~ ^([0-9]+)-([0-9]+)$ ]] || exit 0
+    now="$RANGE $LISTEN $(skip_ports | awk -v lo="${BASH_REMATCH[1]}" -v hi="${BASH_REMATCH[2]}" '$1>=lo && $1<=hi' | tr '\n' ' ' | sed 's/ $//')"
+    if [[ $(cat $STATE 2>/dev/null) != "$now" ]] || ! iptables -t nat -C PREROUTING -j $CHAIN 2>/dev/null; then build; fi ;;
+clear) clear_rules; rm -f $STATE ;;
+*) echo "usage: udpcustom-nat apply|watch|clear"; exit 1 ;;
 esac
 exit 0
 UDPC_NAT_EOF
@@ -7686,7 +7743,28 @@ LimitNOFILE=65536
 [Install]
 WantedBy=multi-user.target
 EOF
+    cat > /etc/systemd/system/ws-udpcustom-watch.service << 'EOF'
+[Unit]
+Description=Skip newly used UDP ports in the UDP Custom redirect
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'systemctl is-active --quiet ws-udpcustom && exec /usr/local/bin/udpcustom-nat watch || exit 0'
+EOF
+    cat > /etc/systemd/system/ws-udpcustom-watch.timer << 'EOF'
+[Unit]
+Description=Check UDP Custom port skipping every 2 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
+EOF
     systemctl daemon-reload
+    systemctl enable --now ws-udpcustom-watch.timer >/dev/null 2>&1
     systemctl enable ws-udpcustom >/dev/null 2>&1
     systemctl restart ws-udpcustom
     sleep 1
@@ -8206,7 +8284,6 @@ if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: a
     ufw allow "${AWG_PORT}/udp" >/dev/null 2>&1
     ufw allow "${WG_PORT}/udp" >/dev/null 2>&1
     ufw allow "${UDPC_LISTEN}/udp" >/dev/null 2>&1
-    ufw allow "${UDPC_RANGE/-/:}/udp" >/dev/null 2>&1
 fi
 
 # ---------- automatic reboot every 48 hours (every service starts again at boot) ----------
