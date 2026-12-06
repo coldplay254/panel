@@ -7528,9 +7528,38 @@ except Exception:
             rm -f /var/tmp/go-ws.tgz
         done
     done
+    if (( ! ok )); then
+        # last resort: the same official builds, republished on GitHub (github.com is reachable when go.dev's download hosts are not)
+        local garch=x64 gurl
+        [[ $arch == arm64 ]] && garch=arm64
+        gurl=$(curl -fsSL -m 60 'https://raw.githubusercontent.com/actions/go-versions/main/versions-manifest.json' 2>/dev/null | python3 -c '
+import json, sys
+arch = sys.argv[1]
+def key(v):
+    try:
+        return tuple(int(x) for x in v.split("-")[0].split("."))
+    except ValueError:
+        return (0,)
+try:
+    rels = [r for r in json.load(sys.stdin) if r.get("stable") and key(r["version"]) >= (1, 25)]
+    rels.sort(key=lambda r: key(r["version"]), reverse=True)
+    for r in rels:
+        for f in r.get("files", []):
+            if f.get("platform") == "linux" and f.get("arch") == arch and f.get("download_url", "").endswith(".tar.gz"):
+                print(f["download_url"]); sys.exit(0)
+except Exception:
+    pass' "$garch" 2>/dev/null)
+        if [[ $gurl == https://github.com/* ]]; then
+            code=$(curl -sSL -m 900 -w '%{http_code}' "$gurl" -o /var/tmp/go-ws.tgz 2>>/tmp/go-fetch.log)
+            if [[ $code == 200 ]] && tar -tzf /var/tmp/go-ws.tgz >/dev/null 2>&1; then ok=1
+            else echo "  Go download failed (HTTP ${code:-none}): $gurl" | tee -a /tmp/go-fetch.log >&2; rm -f /var/tmp/go-ws.tgz; fi
+        else
+            echo "  No Go build found in the GitHub list either." | tee -a /tmp/go-fetch.log >&2
+        fi
+    fi
     (( ok )) || { echo "  Could not download a Go toolchain (tried ${names[*]}). Details: /tmp/go-fetch.log" | tee -a /tmp/go-fetch.log /tmp/udpcustom-build.log /tmp/awg-build.log >&2; return 1; }
     rm -rf /usr/local/go-ws.new && mkdir -p /usr/local/go-ws.new || return 1
-    tar -xzf /var/tmp/go-ws.tgz -C /usr/local/go-ws.new --strip-components=1 || { rm -rf /usr/local/go-ws.new /var/tmp/go-ws.tgz; return 1; }
+    tar -xzf /var/tmp/go-ws.tgz -C /usr/local/go-ws.new $(tar -tzf /var/tmp/go-ws.tgz | grep -qE '^(\./)?go/bin/go$' && echo --strip-components=1) || { rm -rf /usr/local/go-ws.new /var/tmp/go-ws.tgz; return 1; }
     rm -rf /usr/local/go-ws && mv /usr/local/go-ws.new /usr/local/go-ws
     rm -f /var/tmp/go-ws.tgz
     GO_BIN=/usr/local/go-ws/bin/go
