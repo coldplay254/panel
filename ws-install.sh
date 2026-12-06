@@ -89,7 +89,7 @@ fi
 echo -e "${YELLOW}[1/12] Installing packages...${NC}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y >/dev/null 2>&1
-apt-get install -y openssh-server stunnel4 openssl curl unzip python3 iproute2 iptables procps >/dev/null 2>&1 || {
+apt-get install -y openssh-server stunnel4 openssl curl unzip python3 python3-qrcode python3-pil iproute2 iptables procps >/dev/null 2>&1 || {
     echo -e "${RED}Package installation failed.${NC}"
     exit 1
 }
@@ -2287,7 +2287,7 @@ def xray_link(ib, c, host):
         q["sni"] = sni
     query = urllib.parse.urlencode(q)
     if p == "vless":
-        return f"vless://{c['id']}@{host}:{ib['port']}?{query}#{name}"
+        return f"vless://{urllib.parse.quote(c['id'], safe='')}@{host}:{ib['port']}?{query}#{name}"
     if p == "trojan":
         return f"trojan://{urllib.parse.quote(c['id'], safe='')}@{host}:{ib['port']}?{query}#{name}"
     if p == "vmess":
@@ -2426,7 +2426,7 @@ def xray_all_emails(store):
     return {c["email"] for ib in store["inbounds"] for c in ib["clients"]}
 
 
-def xray_make_client(store, protocol, email, quota=0, days=0):
+def xray_make_client(store, protocol, email, quota=0, days=0, custom_id=None):
     email = (email or "").strip()
     if not email:
         used = xray_all_emails(store)
@@ -2439,6 +2439,19 @@ def xray_make_client(store, protocol, email, quota=0, days=0):
     if email in xray_all_emails(store):
         raise ApiError("That client name already exists", 409)
     cid = str(uuid.uuid4()) if protocol in ("vless", "vmess") else rand_text(18, string.ascii_letters + string.digits)
+    if custom_id not in (None, ""):
+        if protocol != "vless" or not isinstance(custom_id, str):
+            raise ApiError("Custom IDs are supported for VLESS only")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in custom_id):
+            raise ApiError("ID cannot contain control characters")
+        try:
+            cid = str(uuid.UUID(custom_id)) if len(custom_id) == 36 else None
+        except ValueError:
+            cid = None
+        if cid is None:
+            if not 1 <= len(custom_id.encode("utf-8")) <= 30:
+                raise ApiError("Use a UUID or a custom ID of 1–30 UTF-8 bytes")
+            cid = custom_id
     exp = (today() + datetime.timedelta(days=days)).isoformat() if days else ""
     return {"id": cid, "email": email, "enabled": True, "quota": quota, "expires": exp,
             "created": today().isoformat()}
@@ -2465,7 +2478,7 @@ def xray_add_inbound(body):
         f = xray_fields(body)
         xray_check_port(store, f["port"])
         ib = {"id": store["next_id"], "enabled": True, **f, "created": today().isoformat(), "clients": []}
-        ib["clients"].append(xray_make_client(store, f["protocol"], body.get("email")))
+        ib["clients"].append(xray_make_client(store, f["protocol"], body.get("email"), custom_id=body.get("client_id")))
         store["next_id"] += 1
         store["inbounds"].append(ib)
         xray_commit(store, old)
@@ -2524,7 +2537,10 @@ def xray_add_client(iid, body):
         ib = xray_find(store, iid)
         quota = need_quota(body)
         days = need_int(body, "days", 0, 3650, 0)
-        ib["clients"].append(xray_make_client(store, ib["protocol"], body.get("email"), quota, days))
+        client = xray_make_client(store, ib["protocol"], body.get("email"), quota, days, body.get("client_id"))
+        if any(c["id"] == client["id"] for c in ib["clients"]):
+            raise ApiError("This client ID already exists in this inbound", 409)
+        ib["clients"].append(client)
         xray_commit(store, xray_ports(store))
     return {"ok": True}
 
@@ -3085,6 +3101,22 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail("Not found", 404)
 
         if method == "POST":
+            if rel == "/xray/export-qr":
+                link = self.read_json().get("link")
+                if not isinstance(link, str) or not link.startswith(("vless://", "vmess://", "trojan://", "ss://")) or len(link.encode("utf-8")) > 2000:
+                    raise ApiError("Invalid or oversized connection link")
+                import io
+                import qrcode
+                from qrcode.exceptions import DataOverflowError
+                qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=8, border=4)
+                try:
+                    qr.add_data(link)
+                    qr.make(fit=True)
+                except DataOverflowError:
+                    raise ApiError("Connection link is too long for a QR code")
+                buf = io.BytesIO()
+                qr.make_image(fill_color="black", back_color="white").save(buf, format="PNG")
+                return self.json_reply({"ok": True, "png": base64.b64encode(buf.getvalue()).decode("ascii")})
             if rel == "/logout":
                 SESSIONS.drop(token)
                 return self.json_reply({"ok": True}, extra=[(
@@ -4212,12 +4244,26 @@ async function pageXray(root) {
       h('td', { text: fmtBytes(c.all) }), h('td', { text: exp }),
       h('td', null, h('div', { class: 'actions' },
         act('copy', 'Copy connection link', () => copyText(c.link)),
+        h('button', { class: 'btn btn-sm', type: 'button', onclick: () => exportQr(c) }, 'QR Code'),
         act('edit', 'Edit client', () => clientModal(ib, c)),
         act(c.enabled ? 'pause' : 'play', c.enabled ? 'Disable client' : 'Enable client', () => post(`${base}/toggle`)),
         act('reset', 'Reset traffic', () => post(`${base}/reset-usage`, {}, 'Traffic reset')),
         act('trash', 'Delete client', async () => {
           if (await confirmBox('Delete client', `Delete ${c.email}? Their connections are dropped.`, 'Delete', true)) post(`${base}/delete`, {}, `${c.email} deleted`);
         }, true))));
+  }
+
+  async function exportQr(c) {
+    const status = h('p', { text: 'Generating QR code…' });
+    const content = h('div', null, status, h('p', { class: 'hint', text: 'Scan with your VPN app on another phone. This code contains private connection credentials.' }));
+    const modal = openModal('Export configuration — ' + c.email, content, [btn('Copy link', '', () => copyText(c.link)), closeBtn('Close')]);
+    try {
+      const result = await api('/xray/export-qr', { method: 'POST', body: { link: c.link } });
+      if (!modal.box.isConnected) return;
+      const src = 'data:image/png;base64,' + result.png;
+      status.replaceChildren(h('img', { src, alt: 'Connection configuration QR code', style: 'display:block;width:100%;max-width:420px;height:auto;margin:auto;background:white' }));
+      content.append(h('a', { class: 'btn', href: src, download: 'xray-config.png' }, 'Download QR image'));
+    } catch (e) { status.textContent = e.message; }
   }
 
   async function resetInbound(ib) {
@@ -4227,9 +4273,19 @@ async function pageXray(root) {
     if (await confirmBox('Delete inbound', `Delete ${ib.remark} (port ${ib.port}) with its ${ib.clients.length} client(s)? Their connections are dropped.`, 'Delete', true)) post(`/xray/inbounds/${ib.id}/delete`, {}, `${ib.remark} deleted`);
   }
 
-  function inboundModal(ib) {
+  function idInput(value = '') {
+    const input = h('input', { class: 'input mono', autocomplete: 'off', value, placeholder: 'Blank = random UUID; e.g. coldplay' });
+    const row = h('div', { class: 'input-row' }, input, h('button', { class: 'btn', type: 'button', onclick: () => {
+      const a = crypto.getRandomValues(new Uint8Array(16)); a[6] = (a[6] & 15) | 64; a[8] = (a[8] & 63) | 128;
+      const x = Array.from(a, n => n.toString(16).padStart(2, '0')).join('');
+      input.value = [x.slice(0,8),x.slice(8,12),x.slice(12,16),x.slice(16,20),x.slice(20)].join('-');
+    } }, 'Generate UUID'));
+    return { input, row };
+  }
+
+  function inboundModal(ib, imported = null) {
     const edit = !!ib;
-    const f = ib || { remark: '', protocol: 'vless', port: randPort(), network: 'ws', security: 'none', host: '', path: '/', service: 'grpc', method: d.ss_methods[0] };
+    const f = ib || imported || { remark: '', protocol: 'vless', port: randPort(), network: 'ws', security: 'none', host: '', path: '/', service: 'grpc', method: d.ss_methods[0] };
     const err = h('div', { class: 'form-error' });
     const remark = h('input', { class: 'input', autocomplete: 'off', placeholder: 'e.g. v2ray', value: f.remark });
     const proto = selectEl(XRAY_PROTOS, f.protocol);
@@ -4245,12 +4301,15 @@ async function pageXray(root) {
     const keyFile = h('input', { class: 'input mono', value: f.key_file || '', placeholder: '/etc/letsencrypt/live/example.com/privkey.pem' });
     const sni = h('input', { class: 'input', value: f.sni || '', placeholder: 'example.com' });
     const tlsFields = h('div', { class: 'card section-gap' }, field('TLS certificate file', certFile, 'Absolute PEM path; blank uses panel certificate.'), field('TLS private key file', keyFile, 'Absolute PEM path; blank uses panel certificate.'), field('TLS SNI', sni, 'Client server name; blank uses Host or panel address.'));
+    const custom = idInput(f.client_id || '');
+    const customField = field('Initial client UUID / custom ID', custom.row, 'VLESS only. Blank generates a random UUID.');
     const fPath = field('Path', path), fSvc = field('gRPC service name', service), fMethod = field('Cipher', method);
     const sync = () => {
       const ss = proto.value === 'shadowsocks';
       if (ss) { net.value = 'tcp'; sec.value = 'none'; }
       net.disabled = ss; sec.disabled = ss;
       tlsFields.classList.toggle('hidden', sec.value !== 'tls');
+      customField.classList.toggle('hidden', edit || proto.value !== 'vless');
       fPath.classList.toggle('hidden', !(net.value === 'ws' || net.value === 'xhttp'));
       fSvc.classList.toggle('hidden', net.value !== 'grpc');
       fMethod.classList.toggle('hidden', !ss);
@@ -4262,12 +4321,12 @@ async function pageXray(root) {
       h('div', { class: 'grid-2' }, field('Protocol', proto, edit ? 'The protocol cannot change after creation.' : ''),
         field('Port', h('div', { class: 'input-row' }, port, h('button', { class: 'btn', type: 'button', onclick: () => { port.value = String(randPort()); } }, 'Random')))),
       h('div', { class: 'grid-2' }, field('Transport', net), field('Security', sec)),
-      fMethod, field('Transport Host', host, 'Optional transport host; also used as fallback SNI.'), fPath, fSvc, tlsFields, err);
+      imported ? h('p',{class:'hint',text:'Original remote address: '+imported.source+' (local inbound uses this VPS address)'}) : null, customField, fMethod, field('Transport Host', host, 'Optional transport host; also used as fallback SNI.'), fPath, fSvc, tlsFields, err);
     openModal(edit ? `Edit ${f.remark}` : 'Add inbound', body, [closeBtn('Cancel'), btn(edit ? 'Save changes' : 'Create inbound', 'btn-primary', async (close, b) => {
       err.textContent = '';
       b.disabled = true;
       try {
-        const payload = { remark: remark.value, protocol: proto.value, port: Number(port.value), network: net.value, security: sec.value, host: host.value, path: path.value, service: service.value, method: method.value, cert_file: certFile.value, key_file: keyFile.value, sni: sni.value };
+        const payload = { remark: remark.value, protocol: proto.value, port: Number(port.value), network: net.value, security: sec.value, host: host.value, path: path.value, service: service.value, method: method.value, cert_file: certFile.value, key_file: keyFile.value, sni: sni.value, client_id: !edit && proto.value === "vless" ? custom.input.value : "" };
         await api(edit ? `/xray/inbounds/${ib.id}/update` : '/xray/inbounds', { method: 'POST', body: payload });
         close();
         toast(edit ? 'Inbound updated' : 'Inbound created', 'good');
@@ -4287,8 +4346,10 @@ async function pageXray(root) {
     const days = h('input', { class: 'input', type: 'number', min: '0', max: '3650', value: '30' });
     const exp = h('input', { class: 'input', type: 'date', value: c ? c.expires : '' });
     const regen = h('input', { type: 'checkbox' });
+    const custom = idInput();
     const body = h('div', null,
       field('Client name', email, edit ? 'The name cannot change (traffic is counted by name).' : ''),
+      !edit && ib.protocol === 'vless' ? field('UUID / custom ID', custom.row, 'Blank generates a random UUID; custom IDs up to 30 UTF-8 bytes.') : null,
       field('Data limit (GB)', h('div', null, quota, h('div', { class: 'quick' }, quick)), '0 = unlimited. The client is blocked when upload + download reaches it.'),
       edit ? field('Expiry date', exp, 'Empty = never expires.') : field('Valid for (days)', days, '0 = never expires.'),
       edit ? h('label', { class: 'hint', style: 'display:flex;gap:8px;align-items:center;margin-bottom:14px' }, regen, 'Generate a new ID / password (the old link stops working)') : null, err);
@@ -4297,7 +4358,7 @@ async function pageXray(root) {
       b.disabled = true;
       try {
         if (edit) await api(`/xray/inbounds/${ib.id}/clients/${encodeURIComponent(c.email)}/update`, { method: 'POST', body: { quota_gb: Number(quota.value), expires: exp.value, regen: regen.checked } });
-        else await api(`/xray/inbounds/${ib.id}/clients`, { method: 'POST', body: { email: email.value.trim(), quota_gb: Number(quota.value), days: Number(days.value) } });
+        else await api(`/xray/inbounds/${ib.id}/clients`, { method: 'POST', body: { email: email.value.trim(), quota_gb: Number(quota.value), days: Number(days.value), client_id: ib.protocol === "vless" ? custom.input.value : "" } });
         close();
         toast(edit ? 'Client updated' : 'Client added', 'good');
         expanded.add(ib.id);
