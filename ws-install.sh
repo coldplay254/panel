@@ -31,7 +31,8 @@ cat_uninstaller() {
 #!/bin/bash
 set -u
 [[ $EUID -eq 0 ]] || { echo 'Run as root.'; exit 1; }
-echo 'Remove VPN Manager services and files? SSH accounts, OpenSSH, certificates and shared packages are retained.'
+echo 'Remove VPN Manager and EVERY protocol (SSH WS/TLS, Xray, OpenVPN, WireGuard, AmneziaWG, UDP Custom, SlowDNS, Slipstream)?'
+echo 'Linux accounts, OpenSSH, certificates and apt packages are retained. A private backup of all settings is saved first.'
 echo 'Existing VPN connections will disconnect. Use ordinary SSH or the VPS console.'
 read -r -p 'Type UNINSTALL to confirm: ' answer </dev/tty || exit 1
 [[ $answer == UNINSTALL ]] || { echo 'Cancelled.'; exit 0; }
@@ -43,20 +44,66 @@ fi
 if [[ -f /etc/security/limits.d/sshws.conf ]]; then
     cp -a /etc/security/limits.d/sshws.conf "$backup/" || exit 1
 fi
-units=(ws-panel ws-xray ws-proxy ws-tls ws-connlimit ws-limit torrent-block udpgw ws-ovpn-udp ws-ovpn-tcp ws-ovpn-relay ws-ovpn-tls ws-ovpn-nat ws-slowdns)
+if [[ -d /etc/amnezia ]]; then
+    cp -a /etc/amnezia "$backup/" || exit 1
+fi
+if [[ -d /etc/wireguard ]]; then
+    cp -a /etc/wireguard "$backup/" || exit 1
+fi
+units=(ws-panel ws-xray ws-proxy ws-tls ws-connlimit ws-limit torrent-block udpgw ws-ovpn-udp ws-ovpn-tcp ws-ovpn-relay ws-ovpn-tls ws-ovpn-nat ws-slowdns ws-udpcustom ws-awg ws-wg ws-slipstream)
+systemctl disable --now ws-autoreboot.timer >/dev/null 2>&1
+rm -f /etc/systemd/system/ws-autoreboot.timer /etc/systemd/system/ws-autoreboot.service
 for unit in "${units[@]}"; do
     [[ -f /etc/systemd/system/$unit.service ]] || continue
     systemctl stop "$unit.service" || { echo "Could not stop $unit; uninstall incomplete."; exit 1; }
     systemctl disable "$unit.service" || exit 1
 done
 # Clear rules before removing their helper scripts.
-for helper in ws-limit torrent-block ovpn-nat slowdns-nat; do
+for helper in ws-limit torrent-block ovpn-nat slowdns-nat udpcustom-nat slipstream-nat; do
     if [[ -x /usr/local/bin/$helper ]]; then
         /usr/local/bin/$helper clear || { echo "Cleanup failed: $helper"; exit 1; }
     fi
 done
+# Close the firewall ports opened for the protocols (ufw only), reading them before the settings are removed.
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: active'; then
+    for r in $(python3 - << 'PYEOF' 2>/dev/null
+import json
+def j(p):
+    try:
+        return json.load(open(p))
+    except Exception:
+        return {}
+def env(p):
+    d = {}
+    try:
+        for l in open(p):
+            if "=" in l:
+                k, v = l.strip().split("=", 1); d[k] = v
+    except OSError:
+        pass
+    return d
+out = ["5300/udp", "5301/udp"]
+for f in ("slowdns.json", "slipstream.json"):
+    d = j("/etc/sshws/" + f)
+    if d.get("domain"):
+        out.append(str(d.get("public_port", "53")) + "/udp")
+for p, k in (("/etc/sshws/awg/params.env", "AWG_PORT"), ("/etc/sshws/wg/params.env", "WG_PORT")):
+    v = env(p).get(k)
+    if v:
+        out.append(v + "/udp")
+c = j("/etc/sshws/udpcustom/config.json")
+if c.get("listen"):
+    out.append(str(c["listen"]).lstrip(":") + "/udp")
+if c.get("port_range"):
+    out.append(str(c["port_range"]).replace("-", ":") + "/udp")
+print(" ".join(out))
+PYEOF
+); do
+        ufw delete allow "$r" >/dev/null 2>&1
+    done
+fi
 for unit in "${units[@]}"; do
-    rm -f "/etc/systemd/system/$unit.service" || exit 1
+    rm -f "/etc/systemd/system/$unit.service" "/etc/systemd/system/$unit.timer" || exit 1
 done
 systemctl daemon-reload || exit 1
 # Remove only the banner directive pointing at our own file.
@@ -67,11 +114,15 @@ rm -f /etc/security/limits.d/sshws.conf /etc/sysctl.d/99-sshws.conf /etc/letsenc
 if [[ $(readlink /usr/local/bin/menu) == /usr/local/bin/wsmenu ]]; then
     rm -f /usr/local/bin/menu || exit 1
 fi
-rm -f /etc/pam.d/ws-ovpn /etc/sysctl.d/99-sshws-ovpn.conf /usr/local/bin/{slowdns-nat,ovpn-relay.py,ovpn-nat,ws-proxy.py,ws-limit,ws-connlimit,torrent-block,ssh-manager-panel.py,wsmenu} || exit 1
-rm -rf /usr/local/share/ssh-manager /etc/sshws || exit 1
+rm -f /etc/pam.d/ws-ovpn /etc/sysctl.d/99-sshws-ovpn.conf /etc/sysctl.d/99-sshws-awg.conf /etc/sysctl.d/99-sshws-wg.conf /etc/amnezia/amneziawg/awg0.conf /etc/wireguard/wg0.conf /usr/local/bin/{ws-autoreboot,slipstream-nat,slipstream-info,slipstream-server,dnstt-server,wg-client,awg-client,udpcustom-info,udp-custom-server,awg-client,awg,awg-quick,amneziawg-go,slowdns-nat,ovpn-relay.py,ovpn-nat,ws-proxy.py,ws-limit,ws-connlimit,torrent-block,ssh-manager-panel.py,wsmenu} || exit 1
+rm -rf /usr/local/share/ssh-manager /usr/local/go-ws /etc/sshws /etc/amnezia || exit 1
+if [[ -x /usr/local/bin/xray && ! -f /etc/systemd/system/xray.service && ! -f /etc/systemd/system/x-ui.service ]]; then
+    read -r -p 'Also delete the Xray-core binary? [Y/n]: ' ans </dev/tty || ans=n
+    [[ ${ans:-Y} =~ ^[Nn] ]] || rm -f /usr/local/bin/xray
+fi
 rm -f /usr/local/bin/ws-uninstall || exit 1
 echo "VPN Manager uninstalled. Private configuration backup: $backup"
-echo 'Existing SSH settings, Xray binary, certificates and Linux accounts retained. Review SSH settings and certificate renewal hooks manually.'
+echo 'All protocol services, keys and client profiles were removed (they are in the backup folder above). Linux accounts, OpenSSH settings and certificates were kept: review SSH settings and certificate renewal hooks manually.'
 UNINSTALL_EOF
 }
 if [[ ${1:-} == --uninstall ]]; then
@@ -86,7 +137,7 @@ if [[ $# -gt 0 ]]; then
 fi
 
 # ---------- packages ----------
-echo -e "${YELLOW}[1/14] Installing packages...${NC}"
+echo -e "${YELLOW}[1/18] Installing packages...${NC}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y >/dev/null 2>&1
 apt-get install -y openssh-server stunnel4 openssl curl unzip python3 python3-qrcode python3-pil iproute2 iptables procps >/dev/null 2>&1 || {
@@ -96,7 +147,7 @@ apt-get install -y openssh-server stunnel4 openssl curl unzip python3 python3-qr
 mkdir -p /etc/sshws
 
 # ---------- ports ----------
-echo -e "${YELLOW}[2/14] Ports...${NC}"
+echo -e "${YELLOW}[2/18] Ports...${NC}"
 # WebSocket ports are chosen in the panel (SSH Manager > Ports); a re-run keeps them.
 # UDPGW is installed automatically on its fixed port (127.0.0.1:7300).
 systemctl stop ws-proxy ws-tls 2>/dev/null
@@ -134,7 +185,7 @@ else
 fi
 
 # ---------- certificate (used by the TLS port) ----------
-echo -e "${YELLOW}[3/14] Preparing TLS certificate...${NC}"
+echo -e "${YELLOW}[3/18] Preparing TLS certificate...${NC}"
 PEM=/etc/sshws/ssh-ws.pem
 CERT_TYPE="self-signed"
 LE_DIR="/etc/letsencrypt/live/${DOMAIN}"
@@ -192,7 +243,7 @@ if [[ $CERT_TYPE == "self-signed" ]]; then
 fi
 
 # ---------- sshd ----------
-echo -e "${YELLOW}[4/14] Configuring SSH...${NC}"
+echo -e "${YELLOW}[4/18] Configuring SSH...${NC}"
 # make sure password login is on (also in drop-in files)
 sed -i 's/^\s*PasswordAuthentication\s.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
 sed -i 's/^\s*PasswordAuthentication\s.*/PasswordAuthentication yes/' /etc/ssh/sshd_config.d/*.conf 2>/dev/null
@@ -204,7 +255,7 @@ grep -q '^UsePAM' /etc/ssh/sshd_config || sed -i '1i UsePAM yes' /etc/ssh/sshd_c
 touch /etc/sshws/users.db /etc/security/limits.d/sshws.conf
 
 # ---------- speed tuning ----------
-echo -e "${YELLOW}[5/14] Applying speed tuning (BBR, TCP buffers, SSH)...${NC}"
+echo -e "${YELLOW}[5/18] Applying speed tuning (BBR, TCP buffers, SSH)...${NC}"
 modprobe tcp_bbr 2>/dev/null
 echo tcp_bbr > /etc/modules-load.d/bbr.conf
 cat > /etc/sysctl.d/99-sshws.conf << 'EOF'
@@ -233,7 +284,7 @@ SSH_PORT=$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}')
 SSH_PORT=${SSH_PORT:-22}
 
 # ---------- udpgw ----------
-echo -e "${YELLOW}[6/14] Installing udpgw...${NC}"
+echo -e "${YELLOW}[6/18] Installing udpgw...${NC}"
 UDPGW_BIN=$(command -v badvpn-udpgw)
 
 build_udpgw() {
@@ -298,7 +349,7 @@ else
 fi
 
 # ---------- websocket proxy ----------
-echo -e "${YELLOW}[7/14] Installing the WebSocket proxy...${NC}"
+echo -e "${YELLOW}[7/18] Installing the WebSocket proxy...${NC}"
 cat > /usr/local/bin/ws-proxy.py << 'PY_EOF'
 #!/usr/bin/env python3
 # SSH WebSocket proxy - Script by Coldplay
@@ -499,7 +550,7 @@ systemctl daemon-reload
 systemctl disable ws-proxy ws-tls >/dev/null 2>&1   # the panel switches them on when a port is chosen
 
 # ---------- speed-limit helper ----------
-echo -e "${YELLOW}[8/14] Installing per-user limits and torrent blocking...${NC}"
+echo -e "${YELLOW}[8/18] Installing per-user limits and torrent blocking...${NC}"
 cat > /usr/local/bin/ws-limit << 'LIMIT_EOF'
 #!/bin/bash
 # Per-user speed limits for SSH tunnels - Script by Coldplay
@@ -921,7 +972,7 @@ systemctl disable rpcbind.service rpcbind.socket >/dev/null 2>&1
 systemctl mask rpcbind.service rpcbind.socket >/dev/null 2>&1
 
 # ---------- web panel ----------
-echo -e "${YELLOW}[9/14] Installing the SSH Manager web panel...${NC}"
+echo -e "${YELLOW}[9/18] Installing the VPN Manager web panel...${NC}"
 PANEL_OK=0
 PANEL_PASS=""
 if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)' 2>/dev/null; then
@@ -965,6 +1016,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 VERSION = "1.4.0"
 
 SSHWS_DIR = os.environ.get("SSHWS_DIR", "/etc/sshws")
+
+
+def _small_server():
+    try:
+        with open("/proc/meminfo") as f:
+            kb = int(f.readline().split()[1])
+    except (OSError, ValueError, IndexError):
+        return False
+    return kb < 2000 * 1024 or (os.cpu_count() or 1) < 2
+
+
+SMALL = _small_server()          # fewer background wake-ups on small VPS plans
 CONF_FILE = os.path.join(SSHWS_DIR, "panel.json")
 DB_FILE = os.path.join(SSHWS_DIR, "users.db")
 USAGE_FILE = os.path.join(SSHWS_DIR, "usage.json")
@@ -1414,7 +1477,7 @@ class Tracker(threading.Thread):
                     log(f"openvpn sampling problem: {e}")
             if self.dirty and time.time() - self.last_save >= 5:
                 self.save()
-            time.sleep(1)
+            time.sleep(2 if SMALL else 1)
 
     def sample(self):
         entries = diag_tcp(socket.AF_INET)
@@ -1665,7 +1728,7 @@ class Stats(threading.Thread):
                 self.sample()
             except Exception as e:
                 log(f"stats problem: {e}")
-            time.sleep(2)
+            time.sleep(4 if SMALL else 2)
 
     def sample(self):
         now = time.time()
@@ -1708,6 +1771,13 @@ class Stats(threading.Thread):
                   ("ws-connlimit", "Connection limits", ["ws-connlimit"]),
                   ("ws-xray", "Xray-core", ["ws-xray"]),
                   ("torrent-block", "Torrent blocking", ["torrent-block"])]
+        for _u, _l in (("ws-ovpn-udp", "OpenVPN UDP"), ("ws-ovpn-tcp", "OpenVPN TCP"), ("ws-udpcustom", "UDP Custom"), ("ws-awg", "AmneziaWG"),
+                       ("ws-wg", "WireGuard")):
+            if unit_exists(_u):
+                wanted.append((_u, _l, [_u]))
+        for _u, _l, _st in (("ws-slowdns", "SlowDNS", sdns_load), ("ws-slipstream", "Slipstream", ss_load)):
+            if unit_exists(_u) and _st()["domain"]:
+                wanted.append((_u, _l, [_u]))
         out = []
         for key, label, units in wanted:
             state = "unknown"
@@ -2113,7 +2183,7 @@ class XrayTracker(threading.Thread):
                 log(f"xray tracker problem: {e!r}")
             if self.dirty and time.time() - self.last_save >= 5:
                 self.save()
-            time.sleep(3)
+            time.sleep(6 if SMALL else 3)
 
 
 XT = XrayTracker()
@@ -2781,6 +2851,435 @@ def set_paused(name, paused):
         return {"ok": True, "user": user_row(name, users[name])}
 
 
+# ------------------------------------------------------------------ more protocols (WireGuard, AmneziaWG, UDP Custom, Slipstream) and overview
+SS_DIR = os.path.join(SSHWS_DIR, "slipstream")
+SS_STORE = os.path.join(SSHWS_DIR, "slipstream.json")
+SS_BIN = "/usr/local/bin/slipstream-server"
+SS_UNIT = "ws-slipstream"
+SS_INTERNAL = 5301             # slipstream-server listens here; the public DNS port is redirected to it
+SS_LOCK = threading.RLock()
+UDPC_CFG = os.path.join(SSHWS_DIR, "udpcustom", "config.json")
+WGC = {
+    "wg": {"tool": "/usr/local/bin/wg-client", "unit": "ws-wg", "dir": "/etc/sshws/wg", "label": "WireGuard", "iface": "wg0"},
+    "awg": {"tool": "/usr/local/bin/awg-client", "unit": "ws-awg", "dir": "/etc/sshws/awg", "label": "AmneziaWG", "iface": "awg0"},
+}
+CLIENT_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+
+def env_file(path):
+    d = {}
+    for line in read_text(path).splitlines():
+        if "=" in line and not line.lstrip().startswith("#"):
+            k, v = line.split("=", 1)
+            d[k.strip()] = v.strip()
+    return d
+
+
+def unit_active(unit):
+    return run(["systemctl", "is-active", unit], timeout=5)[1] == "active"
+
+
+def unit_exists(unit):
+    return os.path.exists(f"/etc/systemd/system/{unit}.service")
+
+
+def dns_records(domain, ip):
+    if not domain:
+        return []
+    parent = domain.split(".", 1)[1] if domain.count(".") >= 2 else domain
+    ns = "ns." + parent
+    return [{"type": "A", "name": ns, "value": ip or "your server IP"},
+            {"type": "NS", "name": domain, "value": ns}]
+
+
+# ---- Slipstream server
+def ss_installed():
+    return os.path.exists(SS_BIN) and unit_exists(SS_UNIT)
+
+
+def ss_load():
+    try:
+        with open(SS_STORE) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    if not isinstance(d, dict):
+        d = {}
+    return {"domain": str(d.get("domain", "") or ""), "public_port": str(d.get("public_port") or "53")}
+
+
+def ss_cert_pem():
+    return read_text(os.path.join(SS_DIR, "cert.pem"))
+
+
+def ss_fingerprint():
+    rc, out = run(["openssl", "x509", "-in", os.path.join(SS_DIR, "cert.pem"), "-noout", "-fingerprint", "-sha256"], timeout=10)
+    return out.split("=", 1)[1].strip() if rc == 0 and "=" in out else ""
+
+
+def ss_validate(body):
+    domain = str(body.get("domain", "") or "").strip().lower().strip(".")
+    if domain and not SDNS_DOMAIN_RE.match(domain):
+        raise ApiError("Enter the tunnel domain, for example s.example.com")
+    try:
+        public = int(body.get("public_port") or 53)
+    except (TypeError, ValueError):
+        raise ApiError("The port must be a number")
+    if not 1 <= public <= 65535 or public in (SS_INTERNAL, SDNS_INTERNAL):
+        raise ApiError("Public UDP port must be from 1 to 65535 (not %d or %d)" % (SS_INTERNAL, SDNS_INTERNAL))
+    if str(public) == ovpn_ports().get("udp"):
+        raise ApiError(f"UDP port {public} is used by OpenVPN UDP")
+    sd = sdns_load()
+    if domain and sd["domain"] and str(public) == sd["public_port"]:
+        raise ApiError(f"UDP port {public} is already used by SlowDNS. Only one DNS tunnel can own port 53 on one IP address: "
+                       "give one of them another port (direct mode in the app) or use a second IP.")
+    return {"domain": domain, "public_port": str(public)}
+
+
+def ss_apply(st=None, old=None):
+    with SS_LOCK:
+        if not ss_installed():
+            raise ApiError("Slipstream is not installed. Re-run the installer (it needs Rust to build the server).")
+        cur = ss_load()
+        st = st or cur
+        old = old or cur
+        os.makedirs(SS_DIR, mode=0o700, exist_ok=True)
+        atomic_write(os.path.join(SS_DIR, "slipstream.env"),
+                     f"SS_DOMAIN={st['domain'] or 'unset.invalid'}\nSS_TARGET=127.0.0.1:{SSH_PORT}\nSS_INTERNAL={SS_INTERNAL}\n", 0o644)
+        atomic_write(os.path.join(SS_DIR, "nat.env"), f"PUBLIC_PORT={st['public_port']}\nINTERNAL_PORT={SS_INTERNAL}\n", 0o644)
+        atomic_write(SS_STORE, json.dumps(st), 0o600)
+        run(["systemctl", "daemon-reload"], timeout=20)
+        if st["domain"]:
+            run(["systemctl", "enable", SS_UNIT], timeout=20)
+            run(["systemctl", "restart", SS_UNIT], timeout=40)
+        else:
+            run(["systemctl", "disable", "--now", SS_UNIT], timeout=30)
+        if ufw_active():
+            if old["domain"] and (not st["domain"] or old["public_port"] != st["public_port"]):
+                run(["ufw", "delete", "allow", old["public_port"] + "/udp"], timeout=15)
+            if st["domain"]:
+                run(["ufw", "allow", st["public_port"] + "/udp"], timeout=15)
+        log("slipstream applied: " + (st["domain"] or "off"))
+
+
+def ss_save_settings(body):
+    with SS_LOCK:
+        old = ss_load()
+        ss_apply(ss_validate(body), old)
+
+
+def ss_regen():
+    with SS_LOCK:
+        if not ss_installed():
+            raise ApiError("Slipstream is not installed")
+        key, crt = os.path.join(SS_DIR, "key.pem"), os.path.join(SS_DIR, "cert.pem")
+        rc, out = run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "3650",
+                       "-subj", "/CN=slipstream", "-keyout", key, "-out", crt], timeout=30)
+        if rc != 0:
+            raise ApiError("Could not create the certificate: " + out, 500)
+        os.chmod(key, 0o600)
+        os.chmod(crt, 0o644)
+        if unit_active(SS_UNIT):
+            run(["systemctl", "restart", SS_UNIT], timeout=40)
+
+
+def ss_overview():
+    st = ss_load()
+    inst = ss_installed()
+    info = panel_info()
+    return {"ok": True, "installed": inst, **st, "enabled": bool(st["domain"]),
+            "active": inst and unit_active(SS_UNIT), "cert": ss_cert_pem() if inst else "",
+            "fingerprint": ss_fingerprint() if inst else "", "host": info["host"], "ip": info["ip"],
+            "ssh_port": SSH_PORT, "internal": SS_INTERNAL, "records": dns_records(st["domain"], info["ip"])}
+
+
+# ---- UDP Custom (read-only view of its config)
+def udpc_overview():
+    try:
+        with open(UDPC_CFG) as f:
+            c = json.load(f)
+    except (OSError, ValueError):
+        c = None
+    inst = c is not None and os.path.exists("/usr/local/bin/udp-custom-server") and unit_exists("ws-udpcustom")
+    c = c or {}
+    pw = c.get("passwords") or [""]
+    return {"ok": True, "installed": inst, "active": inst and unit_active("ws-udpcustom"), "host": c.get("host", ""),
+            "range": c.get("port_range", ""), "listen": str(c.get("listen", "")).lstrip(":"),
+            "password": pw[0] if pw else "", "target": c.get("target", "")}
+
+
+# ---- WireGuard / AmneziaWG clients (through the wg-client / awg-client tools)
+def wgc_api(body):
+    kind = body.get("kind")
+    action = body.get("action")
+    w = WGC.get(kind)
+    if not w:
+        raise ApiError("Unknown protocol")
+    if not os.path.exists(w["tool"]) or not unit_exists(w["unit"]):
+        return {"ok": True, "installed": False, "label": w["label"], "clients": []}
+    name = str(body.get("name", "") or "")
+    if action in ("add", "show", "remove") and not CLIENT_NAME_RE.match(name):
+        raise ApiError("Client name: 1-32 letters, digits, - or _")
+    if action not in ("list", "add", "show", "remove"):
+        raise ApiError("Unknown action")
+    rc, out = run([w["tool"], action] + ([name] if action != "list" else []), timeout=60)
+    if rc != 0:
+        raise ApiError(out or "The client tool failed", 400)
+    if action in ("add", "show"):
+        return {"ok": True, "name": name, "config": out}
+    if action == "remove":
+        return {"ok": True}
+    env = env_file(w["dir"] + "/params.env")
+    port = env.get("WG_PORT") or env.get("AWG_PORT") or ""
+    return {"ok": True, "installed": True, "label": w["label"], "active": unit_active(w["unit"]), "port": port,
+            "host": panel_info()["host"], "clients": [l for l in out.splitlines() if l.strip()]}
+
+
+def wgc_count(kind):
+    w = WGC[kind]
+    if not os.path.exists(w["tool"]):
+        return 0
+    try:
+        return len([f for f in os.listdir(w["dir"] + "/clients") if f.endswith(".conf")])
+    except OSError:
+        return 0
+
+
+# ---- overview: protocols, ports in use, DNS records
+def listening_ports():
+    rc, out = run(["ss", "-H", "-lntup"], timeout=8)
+    res = []
+    if rc != 0:
+        return res
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        addr, _, port = parts[4].rpartition(":")
+        m = re.search(r'users:\(\("([^"]+)"', line)
+        res.append({"proto": parts[0][:3], "addr": addr.strip("[]"), "port": port, "proc": m.group(1) if m else ""})
+    return res
+
+
+def _pe(port, proto, label, check=None):
+    return {"port": str(port), "proto": proto, "label": label, "check": str(check) if check else ""}
+
+
+_PS_CACHE = {"t": 0.0, "v": None}
+
+
+def protocols_status():
+    if _PS_CACHE["v"] is not None and time.time() - _PS_CACHE["t"] < 10:
+        return _PS_CACHE["v"]
+    v = _protocols_status()
+    _PS_CACHE["t"], _PS_CACHE["v"] = time.time(), v
+    return v
+
+
+def _protocols_status():
+    info = panel_info()
+    cur = ports_current()
+    out = []
+
+    def add(key, label, installed, active, ports, page, configured=True, detail=""):
+        state = "missing" if not installed else ("active" if active else ("off" if configured else "unset"))
+        out.append({"key": key, "label": label, "installed": installed, "state": state, "ports": ports, "page": page, "detail": detail})
+
+    ssh_ports = [_pe(SSH_PORT, "tcp", "OpenSSH")]
+    if cur.get("ws"):
+        ssh_ports.append(_pe(cur["ws"], "tcp", "SSH over WebSocket"))
+    if cur.get("wss"):
+        ssh_ports.append(_pe(cur["wss"], "tcp", "SSH over WebSocket (TLS)"))
+    if info.get("udpgw"):
+        ssh_ports.append(_pe(info["udpgw"], "tcp", "UDPGW (local, through the SSH tunnel)", info["udpgw"]))
+    add("ssh", "SSH", True, unit_active("ssh") or unit_active("sshd"), ssh_ports, "ssh", detail="Accounts · WS · WSS · TLS")
+
+    xi = xray_load()["inbounds"] if xray_installed() else []
+    add("xray", "Xray", xray_installed(), xray_active(),
+        [_pe(ib["port"], "tcp", f"Xray {ib['protocol']}/{ib['network']}" + (f" ({ib['remark']})" if ib.get("remark") else "")) for ib in xi],
+        "xray", detail="VLESS · VMess · Trojan · Shadowsocks")
+
+    op = ovpn_ports()
+    oun = [u for u in OVPN_UNITS.values() if unit_exists(u)]
+    ovp = []
+    if op.get("udp"):
+        ovp.append(_pe(op["udp"], "udp", "OpenVPN UDP"))
+    if op.get("tcp"):
+        ovp.append(_pe(op["tcp"], "tcp", "OpenVPN TCP"))
+    if op.get("relay"):
+        ovp.append(_pe(op["relay"], "tcp", "OpenVPN HTTP relay (payload / proxy / WS)"))
+    if op.get("tls"):
+        ovp.append(_pe(op["tls"], "tcp", "OpenVPN TLS front (SSL / SNI)"))
+    add("openvpn", "OpenVPN", bool(oun), any(unit_active(u) for u in oun), ovp, "openvpn", configured=bool(ovp), detail="TCP · UDP · Payload · Proxy · TLS")
+
+    for kind, key in (("wg", "wireguard"), ("awg", "amneziawg")):
+        w = WGC[kind]
+        env = env_file(w["dir"] + "/params.env")
+        port = env.get("WG_PORT") or env.get("AWG_PORT") or ""
+        inst = os.path.exists(w["tool"]) and unit_exists(w["unit"]) and bool(port)
+        add(key, w["label"], inst, inst and unit_active(w["unit"]), [_pe(port, "udp", w["label"])] if port else [], key,
+            detail=("Obfuscated WireGuard" if kind == "awg" else "Fast kernel VPN") + (f" · {wgc_count(kind)} clients" if inst else ""))
+
+    uc = udpc_overview()
+    ucp = []
+    if uc["installed"]:
+        if uc["listen"]:
+            ucp.append(_pe(uc["listen"], "udp", "UDP Custom server"))
+        if uc["range"]:
+            ucp.append(_pe(uc["range"], "udp", "UDP Custom public range (redirected to " + (uc["listen"] or "?") + ")", uc["listen"]))
+    add("udpcustom", "UDP Custom", uc["installed"], uc["active"], ucp, "udpcustom", detail="SSH over UDP")
+
+    sd = sdns_load()
+    sdp = [_pe(sd["public_port"], "udp", "SlowDNS public (redirected to %d)" % SDNS_INTERNAL, SDNS_INTERNAL)] if sd["domain"] else []
+    add("slowdns", "SlowDNS", sdns_installed(), sdns_installed() and unit_active(SDNS_UNIT), sdp, "slowdns", configured=bool(sd["domain"]),
+        detail=(sd["domain"] or "Set a tunnel domain") )
+
+    ss = ss_load()
+    ssp = [_pe(ss["public_port"], "udp", "Slipstream public (redirected to %d)" % SS_INTERNAL, SS_INTERNAL)] if ss["domain"] else []
+    add("slipstream", "Slipstream", ss_installed(), ss_installed() and unit_active(SS_UNIT), ssp, "slipstream", configured=bool(ss["domain"]),
+        detail=(ss["domain"] or "Set a tunnel domain"))
+    return out
+
+
+def settings_overview():
+    protos = protocols_status()
+    live = listening_ports()
+    have = {(l["proto"], l["port"]) for l in live}
+    rows, known = [], set()
+    conf = CONF or load_conf() or {}
+    if conf.get("port"):
+        rows.append({"service": "Web panel", "label": "VPN Manager panel (HTTPS)", "port": str(conf["port"]), "proto": "tcp",
+                     "listening": ("tcp", str(conf["port"])) in have})
+        known.add(("tcp", str(conf["port"])))
+    for p in protos:
+        for e in p["ports"]:
+            chk = e["check"] or e["port"]
+            ok = ("-" not in chk) and ((e["proto"], chk) in have)
+            if "-" in e["port"] and e["check"]:
+                ok = (e["proto"], e["check"]) in have
+            rows.append({"service": p["label"], "label": e["label"], "port": e["port"], "proto": e["proto"], "listening": ok})
+            known.add((e["proto"], e["port"]))
+            known.add((e["proto"], chk))
+    seen = set()
+    for l in live:
+        k = (l["proto"], l["port"])
+        if k in known or k in seen or l["addr"] in ("127.0.0.1", "::1", "127.0.0.53", "127.0.0.54"):
+            continue
+        seen.add(k)
+        rows.append({"service": "Other", "label": l["proc"] or "unknown process", "port": l["port"], "proto": l["proto"], "listening": True})
+    info = panel_info()
+    dns = []
+    sd = sdns_load()
+    if sd["domain"]:
+        dns.append({"label": "SlowDNS (dnstt)", "domain": sd["domain"], "port": sd["public_port"], "records": dns_records(sd["domain"], info["ip"]),
+                    "pubkey": sdns_pubkey() if sdns_installed() else ""})
+    ss = ss_load()
+    if ss["domain"]:
+        dns.append({"label": "Slipstream", "domain": ss["domain"], "port": ss["public_port"], "records": dns_records(ss["domain"], info["ip"]),
+                    "fingerprint": ss_fingerprint() if ss_installed() else ""})
+    return {"ok": True, "protocols": [{k: v for k, v in p.items() if k != "ports"} for p in protos], "ports": rows, "dns": dns,
+            "server": {"host": info["host"], "ip": info["ip"], "domain": info["domain"], "ssh_port": SSH_PORT, "ufw": ufw_active()}}
+
+
+def report_text():
+    s = settings_overview()
+    L = ["", "Protocols"]
+    for p in s["protocols"]:
+        L.append(f"  {p['label']:<12} {p['state']:<10} {p['detail']}")
+    L += ["", "Ports", f"  {'PORT':<14}{'PROTO':<7}{'STATE':<16}SERVICE"]
+    for r in s["ports"]:
+        L.append(f"  {r['port']:<14}{r['proto']:<7}{('listening' if r['listening'] else 'NOT listening'):<16}{r['service']}: {r['label']}")
+    for d in s["dns"]:
+        L += ["", f"DNS records for {d['label']} (UDP {d['port']})"]
+        L += [f"  {r['type']:<3} {r['name']} -> {r['value']}" for r in d["records"]]
+    L += ["", f"Server: {s['server']['host']} (IP {s['server']['ip']}), SSH port {s['server']['ssh_port']}", ""]
+    return "\n".join(L)
+
+
+# ---- backup of every protocol (files are stored base64 inside the same JSON as the users)
+BACKUP_ITEMS = [(os.path.join(SSHWS_DIR, n), False) for n in
+                ("xray.json", "xray-config.json", "xray-usage.json", "ovpn.json", "slowdns.json", "slipstream.json")] + \
+               [(os.path.join(SSHWS_DIR, n), True) for n in ("ovpn", "slowdns", "slipstream", "udpcustom", "awg", "wg")] + \
+               [("/etc/amnezia/amneziawg/awg0.conf", False), ("/etc/wireguard/wg0.conf", False)]
+BACKUP_RESTART = ("ws-xray", "ws-ovpn-udp", "ws-ovpn-tcp", "ws-ovpn-relay", "ws-ovpn-tls", "ws-udpcustom", "ws-awg", "ws-wg")
+BACKUP_FILE_MAX = 524288
+BACKUP_TOTAL_MAX = 12 * 1024 * 1024
+
+
+def backup_collect():
+    files, total = {}, 0
+
+    def add(path):
+        nonlocal total
+        try:
+            if os.path.islink(path) or not os.path.isfile(path):
+                return
+            st = os.stat(path)
+            if st.st_size > BACKUP_FILE_MAX or total + st.st_size > BACKUP_TOTAL_MAX:
+                return
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            return
+        total += len(data)
+        files[path] = {"mode": st.st_mode & 0o777, "b64": base64.b64encode(data).decode("ascii")}
+
+    for item, is_dir in BACKUP_ITEMS:
+        if not is_dir:
+            add(item)
+            continue
+        for root, dirs, names in os.walk(item):
+            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
+            for n in names:
+                add(os.path.join(root, n))
+    return files
+
+
+def backup_allowed(path):
+    if not isinstance(path, str) or os.path.normpath(path) != path or not path.startswith("/"):
+        return False
+    return any(path == item or (is_dir and path.startswith(item + "/")) for item, is_dir in BACKUP_ITEMS)
+
+
+def backup_restore_files(files):
+    if not isinstance(files, dict) or len(files) > 5000:
+        raise ApiError("The protocol data in this backup is not valid")
+    n = 0
+    for path, meta in files.items():
+        if not backup_allowed(path) or not isinstance(meta, dict):
+            continue
+        try:
+            data = base64.b64decode(str(meta.get("b64", "")), validate=True)
+        except Exception:
+            continue
+        if len(data) > BACKUP_FILE_MAX or os.path.islink(path):
+            continue
+        mode = meta.get("mode")
+        mode = (mode & 0o755) if isinstance(mode, int) and 0 <= mode <= 0o777 else 0o600
+        try:
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            tmp = path + ".restore"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.chmod(tmp, mode)
+            os.replace(tmp, path)
+            n += 1
+        except OSError as e:
+            log(f"restore: could not write {path}: {e}")
+    run(["systemctl", "daemon-reload"], timeout=20)
+    for fn, ok in ((sdns_apply, sdns_installed), (ss_apply, ss_installed)):
+        if ok():
+            try:
+                fn()
+            except ApiError as e:
+                log("restore: " + e.message)
+    for u in BACKUP_RESTART:
+        if unit_exists(u):
+            run(["systemctl", "try-restart", u], timeout=60)
+    return n
+
+
 def make_backup():
     with STORE_LOCK:
         users = read_users()
@@ -2798,9 +3297,10 @@ def make_backup():
             "up": up, "down": down, "paused": ex["paused"], "quota_bytes": ex["quota"],
         })
     return {
-        "app": "ssh-manager", "format": 1, "panel_version": VERSION,
+        "app": "ssh-manager", "format": 2, "panel_version": VERSION,
         "created": datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0, tzinfo=None).isoformat() + "Z",
         "users": rows,
+        "protocols": backup_collect(),
     }
 
 
@@ -2898,6 +3398,8 @@ def restore_backup(body):
     TRACKER.save()
     if speed_touched:
         apply_limits()
+    if body.get("protocols", True) and isinstance(data.get("protocols"), dict):
+        result["protocol_files"] = backup_restore_files(data["protocols"])
     result["ok"] = True
     return result
 
@@ -3421,6 +3923,9 @@ def sdns_validate(body):
         raise ApiError("Public UDP port must be from 1 to 65535 (not %d)" % SDNS_INTERNAL)
     if str(public) == ovpn_ports().get("udp"):
         raise ApiError(f"UDP port {public} is used by OpenVPN UDP")
+    sst = ss_load()
+    if sst["domain"] and domain and str(public) == sst["public_port"]:
+        raise ApiError(f"UDP port {public} is used by Slipstream. Only one DNS tunnel can own port 53 on one IP address: give one of them another port.")
     xp = ""
     if engine == "xray":
         xp = str(body.get("xray_port", "") or "").strip()
@@ -3674,11 +4179,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_reply(ovpn_overview())
             if rel == "/slowdns":
                 return self.json_reply(sdns_overview())
+            if rel == "/slipstream":
+                return self.json_reply(ss_overview())
+            if rel == "/udpcustom":
+                return self.json_reply(udpc_overview())
+            if rel == "/protocols":
+                prs = protocols_status()
+                return self.json_reply({"ok": True, "protocols": [{k: v for k, v in p.items() if k != "ports"} for p in prs],
+                                        "counts": {"xray_inbounds": len(xray_load()["inbounds"]) if xray_installed() else 0,
+                                                   "wg_clients": wgc_count("wg"), "awg_clients": wgc_count("awg")}})
+            if rel == "/overview":
+                return self.json_reply(settings_overview())
             if rel == "/backup":
                 stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M")
                 body = json.dumps(make_backup(), indent=2).encode()
                 return self.reply(200, body, "application/json",
-                                  [("Content-Disposition", f'attachment; filename="ssh-manager-backup-{stamp}.json"')])
+                                  [("Content-Disposition", f'attachment; filename="vpn-manager-backup-{stamp}.json"')])
             return self.fail("Not found", 404)
 
         if method == "POST":
@@ -3721,6 +4237,14 @@ class Handler(BaseHTTPRequestHandler):
             if rel == "/slowdns/regen-key":
                 sdns_regen()
                 return self.json_reply(sdns_overview())
+            if rel == "/slipstream":
+                ss_save_settings(self.read_json())
+                return self.json_reply(ss_overview())
+            if rel == "/slipstream/regen-cert":
+                ss_regen()
+                return self.json_reply(ss_overview())
+            if rel == "/wgc":
+                return self.json_reply(wgc_api(self.read_json()))
             if rel == "/ovpn/ports":
                 ovpn_set_ports(self.read_json())
                 return self.json_reply(ovpn_overview())
@@ -3868,6 +4392,41 @@ def cli(argv):
             return 1
         print("ok=1")
         return 0
+    if cmd == "setup-slipstream":
+        try:
+            if not ss_installed():
+                print("error=slipstream-server is not installed")
+                return 1
+            if not os.path.exists(SS_STORE):
+                atomic_write(SS_STORE, json.dumps(ss_load()), 0o600)
+            ss_apply()
+        except ApiError as e:
+            print("error=" + e.message)
+            return 1
+        print("ok=1")
+        return 0
+    if cmd == "report":
+        print(report_text())
+        return 0
+    if cmd == "backup" and len(argv) > 2:
+        fd = os.open(argv[2], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(make_backup(), f, indent=2)
+        print("ok=1")
+        return 0
+    if cmd == "restore" and len(argv) > 2:
+        try:
+            with open(argv[2]) as f:
+                data = json.load(f)
+            r = restore_backup({"data": data, "mode": "replace" if len(argv) > 3 and argv[3] == "replace" else "merge"})
+        except (OSError, ValueError):
+            print("error=cannot read the backup file")
+            return 1
+        except ApiError as e:
+            print("error=" + e.message)
+            return 1
+        print("ok=1 users=%d protocol_files=%s" % (len(r["created"]) + len(r["updated"]), r.get("protocol_files", 0)))
+        return 0
     if cmd == "install-xray":
         return 0 if xray_install_run(lambda s: print(s, flush=True)) else 1
     conf = load_conf()
@@ -3930,7 +4489,7 @@ cat > /usr/local/share/ssh-manager/index.html << 'PANEL_HTML_EOF'
 <body>
 <div id="app"></div>
 <div id="toasts" aria-live="polite"></div>
-<noscript><p style="padding:24px;font-family:sans-serif">SSH Manager needs JavaScript.</p></noscript>
+<noscript><p style="padding:24px;font-family:sans-serif">VPN Manager needs JavaScript.</p></noscript>
 <script src="static/app.js"></script>
 </body>
 </html>
@@ -4585,7 +5144,10 @@ const PAGES = {
   ssh: { title: 'SSH Manager', icon: 'users', render: pageSsh },
   xray: { title: 'Xray Manager', icon: 'activity', render: pageXray },
   openvpn: { title: 'OpenVPN Manager', icon: 'server', render: pageOvpn },
-  wireguard: { title: 'WireGuard Manager', icon: 'key', render: (r) => pagePlanned(r, 'wireguard') },
+  wireguard: { title: 'WireGuard Manager', icon: 'key', render: (r) => pageWgc(r, 'wg') },
+  amneziawg: { title: 'AmneziaWG Manager', icon: 'key', render: (r) => pageWgc(r, 'awg') },
+  udpcustom: { title: 'UDP Custom', icon: 'activity', render: pageUdpc },
+  slipstream: { title: 'Slipstream Manager', icon: 'activity', render: pageSlipstream },
   slowdns: { title: 'SlowDNS Manager', icon: 'activity', render: pageSlowdns },
   backup: { title: 'Backup & Restore', icon: 'backup', render: pageBackup },
   settings: { title: 'Settings', icon: 'settings', render: pageSettings },
@@ -4668,14 +5230,15 @@ async function pageDashboard(root) {
   const netTotals = h('div', { class: 'hint', text: '' });
   const sys = kvList([['host', 'Hostname'], ['os', 'Operating system'], ['kernel', 'Kernel'], ['cpu', 'Processor'],
     ['load', 'Load average'], ['uptime', 'Uptime'], ['ip', 'IP address'], ['conn', 'TCP / UDP sockets']]);
-  const ssh = kvList([['users', 'Total users'], ['online', 'Online now'], ['conns', 'Active connections'], ['expired', 'Expired accounts'], ['paused', 'Paused users'], ['overq', 'Over data limit'],
+  const ssh = kvList([['users', 'User accounts (SSH, OpenVPN, UDP)'], ['xin', 'Xray inbounds'], ['wgc', 'WireGuard clients'], ['awgc', 'AmneziaWG clients'], ['online', 'Online now'], ['conns', 'Active connections'], ['expired', 'Expired accounts'], ['paused', 'Paused users'], ['overq', 'Over data limit'],
     ['up', 'Uploaded (all users)'], ['down', 'Downloaded (all users)']]);
   const services = h('div', { class: 'svc' });
+  const protoBox = h('div');
 
   root.replaceChildren(
     h('div', { class: 'cards c4' }, g.cpu.root, g.mem.root, g.swap.root, g.disk.root),
-    h('h3', { class: 'section-title', text: 'Protocol management' }),
-    protocolCards(),
+    h('h3', { class: 'section-title', text: 'Protocols' }),
+    protoBox,
     h('div', { class: 'cards c2 section-gap' },
       h('div', { class: 'card' }, cardTitle('activity', 'Network'),
         h('div', { class: 'net-rows' },
@@ -4684,11 +5247,13 @@ async function pageDashboard(root) {
         spark.svg, netTotals),
       h('div', { class: 'card' }, cardTitle('server', 'System'), sys.root)),
     h('div', { class: 'cards c2 section-gap' },
-      h('div', { class: 'card' }, cardTitle('users', 'SSH users'), ssh.root),
+      h('div', { class: 'card' }, cardTitle('users', 'Accounts and clients'), ssh.root),
       h('div', { class: 'card' }, cardTitle('cpu', 'Services'), services)));
 
   const tick = async () => {
-    const [s, u] = await Promise.all([api('/status'), api('/users')]);
+    const [s, u, pr] = await Promise.all([api('/status'), api('/users'), api('/protocols')]);
+    protoBox.replaceChildren(protocolCards(pr.protocols));
+    ssh.set('xin', String(pr.counts.xray_inbounds)); ssh.set('wgc', String(pr.counts.wg_clients)); ssh.set('awgc', String(pr.counts.awg_clients));
     g.cpu.set(s.cpu, `${s.cores} core${s.cores > 1 ? 's' : ''} · load ${s.load[0]}`);
     g.mem.set(pct(s.mem.used, s.mem.total), `${fmtBytes(s.mem.used)} / ${fmtBytes(s.mem.total)}`);
     g.swap.set(pct(s.mem.swap_used, s.mem.swap_total), s.mem.swap_total ? `${fmtBytes(s.mem.swap_used)} / ${fmtBytes(s.mem.swap_total)}` : 'No swap configured');
@@ -4716,27 +5281,139 @@ async function pageDashboard(root) {
 
 /* ------------------------------------------------------------------ protocols */
 
-const PROTOCOLS = [
-  ['ssh', 'SSH Manager', 'Accounts · WS · WSS · TLS', 'Management available', 'users', true],
-  ['xray', 'Xray Manager', 'VLESS · VMess · Trojan · Shadowsocks', 'Native Xray-core inbounds', 'activity', true],
-  ['openvpn', 'OpenVPN Manager', 'TCP · UDP · Payload · Proxy · TLS · WS · SNI', 'Native OpenVPN + relay', 'server', true],
-  ['wireguard', 'WireGuard Manager', 'Direct UDP · WS · WSS · SSH', 'Planned · not integrated', 'key', false],
-  ['slowdns', 'SlowDNS Manager', 'dnstt · DoH · DoT · UDP', 'SSH or Xray over DNS', 'activity', true],
-];
+/* ------------------------------------------------------------------ protocols overview */
 
-function protocolCards() {
-  return h('div', { class: 'proto-grid' }, PROTOCOLS.map(([key, title, sub, status, ic, on]) =>
-    h('a', { class: 'proto', href: '#/' + key },
-      h('div', { class: 'pico' }, icon(ic)),
-      h('div', { class: 'ptxt' }, h('h3', { text: title }), h('div', { class: 'psub', text: sub }),
-        h('div', { class: 'pstat' + (on ? ' on' : ''), text: status })))));
+const STATE_TEXT = { active: 'Running', off: 'Stopped', unset: 'Not configured', missing: 'Not installed' };
+
+function protocolCards(list) {
+  const icons = { ssh: 'users', xray: 'activity', openvpn: 'server', wireguard: 'key', amneziawg: 'key', udpcustom: 'activity', slowdns: 'activity', slipstream: 'activity' };
+  return h('div', { class: 'proto-grid' }, list.map((p) =>
+    h('a', { class: 'proto', href: '#/' + p.page },
+      h('div', { class: 'pico' }, icon(icons[p.key] || 'server')),
+      h('div', { class: 'ptxt' }, h('h3', { text: p.label }), h('div', { class: 'psub', text: p.detail || '' }),
+        h('div', { class: 'pstat' + (p.state === 'active' ? ' on' : ''), text: STATE_TEXT[p.state] || p.state })))));
 }
 
-function pagePlanned(root, key) {
-  const p = PROTOCOLS.find((x) => x[0] === key);
-  root.replaceChildren(h('div', { class: 'card' }, cardTitle(p[4], p[1]),
-    h('p', { class: 'hint', text: p[2] }),
-    h('p', { text: 'Planned · not integrated yet. This page will install and manage this protocol: ports, accounts and status.' })));
+function stateBadge(state) {
+  const cls = state === 'active' ? 'good' : state === 'off' ? 'bad' : 'off';
+  return h('span', { class: 'badge ' + cls }, h('span', { class: 'dot ' + (cls === 'off' ? '' : cls) }), STATE_TEXT[state] || state);
+}
+
+function textBox(text, rows) {
+  const ta = h('textarea', { class: 'input mono', rows: String(rows || 8), spellcheck: 'false' });
+  ta.value = text;
+  ta.readOnly = true;
+  return h('div', null, ta, h('div', { class: 'section-gap' },
+    h('button', { class: 'btn btn-sm', type: 'button', onclick: () => copyText(text) }, icon('copy'), 'Copy')));
+}
+
+function downloadText(name, text) {
+  const a = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/plain' })), download: name });
+  document.body.append(a); a.click(); a.remove();
+}
+
+function recordsCard(title, d) {
+  return h('div', { class: 'card section-gap' }, cardTitle('server', title),
+    h('div', { class: 'table-wrap' }, h('table', { style: 'min-width:0' },
+      h('thead', null, h('tr', null, ['Type', 'Name', 'Value'].map((t) => h('th', { text: t })))),
+      h('tbody', null, d.records.map((r) => h('tr', null, h('td', { text: r.type }), h('td', { class: 'mono', text: r.name }), h('td', { class: 'mono', text: r.value })))))),
+    h('p', { class: 'hint', text: `Create these at your DNS provider (turn the CDN proxy / orange cloud OFF). Resolvers then send queries for ${d.domain} to this server on UDP ${d.port}.` }));
+}
+
+/* ------------------------------------------------------------------ WireGuard / AmneziaWG */
+
+async function pageWgc(root, kind) {
+  const call = (body) => api('/wgc', { method: 'POST', body: Object.assign({ kind }, body) });
+  const d = await call({ action: 'list' });
+  const label = d.label;
+  if (!d.installed) {
+    root.replaceChildren(h('div', { class: 'card' }, cardTitle('key', label + ' Manager'),
+      h('p', { text: `${label} is not installed on this server. Re-run the installer to add it.` })));
+    return;
+  }
+  const name = h('input', { class: 'input', placeholder: 'client name, for example phone1', maxlength: '32', spellcheck: 'false', autocapitalize: 'none' });
+  const result = h('div');
+  const showConfig = (n, text) => result.replaceChildren(h('div', { class: 'card section-gap' }, cardTitle('key', `Profile: ${n}`),
+    h('p', { class: 'hint', text: `Import this in the app (Settings > ${label}) or in the official ${label} app.` }), textBox(text, 14),
+    h('div', { class: 'section-gap' }, h('button', { class: 'btn btn-sm', type: 'button', onclick: () => downloadText(n + '.conf', text) }, icon('download'), 'Download .conf'))));
+  const add = h('button', { class: 'btn btn-primary', type: 'button' }, icon('plus'), 'Create client');
+  add.addEventListener('click', async () => {
+    add.disabled = true;
+    try {
+      const r = await call({ action: 'add', name: name.value.trim() });
+      toast('Client created', 'good');
+      showConfig(r.name, r.config);
+      const l = await call({ action: 'list' });
+      renderList(l.clients);
+      name.value = '';
+    } catch (e) { toast(e.message, 'bad'); }
+    add.disabled = false;
+  });
+  const listBox = h('div');
+  const renderList = (clients) => listBox.replaceChildren(clients.length ? h('div', { class: 'table-wrap' }, h('table', { style: 'min-width:0' },
+    h('thead', null, h('tr', null, h('th', { text: 'Client' }), h('th', { text: '' }))),
+    h('tbody', null, clients.map((n) => h('tr', null, h('td', { text: n }), h('td', { style: 'text-align:right;white-space:nowrap' },
+      h('button', { class: 'btn btn-sm', type: 'button', onclick: async () => { try { showConfig(n, (await call({ action: 'show', name: n })).config); } catch (e) { toast(e.message, 'bad'); } } }, 'Show'), ' ',
+      h('button', { class: 'btn btn-sm btn-danger', type: 'button', onclick: async () => {
+        if (!(await confirmBox('Delete client', `Remove ${n}? Its profile stops working.`, 'Delete', true))) return;
+        try { await call({ action: 'remove', name: n }); toast('Client removed', 'good'); result.replaceChildren(); renderList((await call({ action: 'list' })).clients); } catch (e) { toast(e.message, 'bad'); }
+      } }, 'Delete'))))))) : h('p', { class: 'hint', text: 'No clients yet.' }));
+  renderList(d.clients);
+  root.replaceChildren(
+    h('div', { class: 'card' }, h('div', { class: 'port-head' }, cardTitle('key', `${label} server`), stateBadge(d.active ? 'active' : 'off')),
+      copyRow('Server', d.host || '-'), copyRow('UDP port', String(d.port)),
+      h('p', { class: 'hint', text: 'Open this UDP port in your VPS provider firewall too. Each client gets its own key and address.' })),
+    h('div', { class: 'card section-gap' }, cardTitle('users', 'Clients'), field('New client', name), add, h('div', { class: 'section-gap' }, listBox)),
+    result);
+}
+
+/* ------------------------------------------------------------------ UDP Custom */
+
+async function pageUdpc(root) {
+  const d = await api('/udpcustom');
+  if (!d.installed) {
+    root.replaceChildren(h('div', { class: 'card' }, cardTitle('activity', 'UDP Custom'),
+      h('p', { text: 'UDP Custom is not installed. Re-run the installer. Build log: /tmp/udpcustom-build.log' })));
+    return;
+  }
+  root.replaceChildren(h('div', { class: 'card' }, h('div', { class: 'port-head' }, cardTitle('activity', 'UDP Custom server'), stateBadge(d.active ? 'active' : 'off')),
+    copyRow('Server host', d.host), copyRow('Port range', d.range), copyRow('Server listens on UDP', d.listen), copyRow('Password', d.password), copyRow('Forwards to', d.target),
+    h('p', { class: 'hint', text: 'In the app choose UDP Custom, enter the host, the port range and this password, then sign in with an SSH account. Shell: udpcustom-info' })));
+}
+
+/* ------------------------------------------------------------------ Slipstream */
+
+async function pageSlipstream(root) {
+  const d = await api('/slipstream');
+  if (!d.installed) {
+    root.replaceChildren(h('div', { class: 'card' }, cardTitle('activity', 'Slipstream Manager'),
+      h('p', { text: 'Slipstream is not installed. The installer builds it with Rust (needs about 1 GB of free RAM). Build log: /tmp/slipstream-build.log. Re-run the installer to retry.' })));
+    return;
+  }
+  const domain = h('input', { class: 'input', placeholder: 's.example.com (empty = off)', spellcheck: 'false', autocapitalize: 'none' });
+  domain.value = d.domain || '';
+  const pub = h('input', { class: 'input', type: 'number', min: '1', max: '65535', inputmode: 'numeric' });
+  pub.value = d.public_port || '53';
+  const save = h('button', { class: 'btn btn-primary', type: 'button' }, icon('server'), 'Apply');
+  save.addEventListener('click', async () => {
+    save.disabled = true;
+    try { await api('/slipstream', { method: 'POST', body: { domain: domain.value.trim(), public_port: pub.value } }); toast('Slipstream applied', 'good'); await pageSlipstream(root); }
+    catch (e) { toast(e.message, 'bad'); save.disabled = false; }
+  });
+  const regen = h('button', { class: 'btn btn-danger', type: 'button' }, icon('refresh'), 'New certificate');
+  regen.addEventListener('click', async () => {
+    if (!(await confirmBox('New certificate', 'Clients that pin the old certificate must be updated, otherwise they cannot connect.', 'Create', true))) return;
+    try { await api('/slipstream/regen-cert', { method: 'POST' }); toast('New certificate created', 'good'); await pageSlipstream(root); } catch (e) { toast(e.message, 'bad'); }
+  });
+  root.replaceChildren(
+    d.enabled ? recordsCard('DNS records for ' + d.domain, { records: d.records, domain: d.domain, port: d.public_port })
+      : h('div', { class: 'callout info' }, 'Enter a tunnel domain (a subdomain you control, for example s.example.com), apply, then create the DNS records shown here.'),
+    h('div', { class: 'card section-gap' }, h('div', { class: 'port-head' }, cardTitle('activity', 'Slipstream server (QUIC over DNS)'), stateBadge(d.active ? 'active' : (d.enabled ? 'off' : 'unset'))),
+      field('Tunnel domain', domain), field('Public UDP port', pub, 'Resolvers use 53. SlowDNS and Slipstream cannot both own port 53 on one IP: give one of them another port and use direct mode in the app.'), save),
+    d.enabled ? h('div', { class: 'card section-gap' }, cardTitle('key', 'App settings (Settings > Slipstream)'),
+      copyRow('Tunnel domain', d.domain), copyRow('DNS resolver', 'for example 8.8.8.8 (or ' + (d.ip || 'server IP') + ':' + d.public_port + ' with Direct to server)'),
+      copyRow('Certificate SHA-256', d.fingerprint || '-'), h('p', { class: 'hint', text: 'Server certificate (paste into the app to pin the server, optional):' }), textBox(d.cert, 8),
+      h('p', { class: 'hint', text: `The tunnel forwards to SSH on port ${d.ssh_port}: sign in with an SSH account.` }), h('div', { class: 'section-gap' }, regen)) : null);
 }
 
 /* ------------------------------------------------------------------ Xray inbounds */
@@ -5476,7 +6153,7 @@ async function pageBackup(root) {
   let mode = 'merge';
   const fileInput = h('input', { type: 'file', accept: 'application/json,.json', class: 'input' });
   const fileInfo = h('div', { class: 'hint', text: 'No file selected.' });
-  const restoreBtn = h('button', { class: 'btn btn-primary', type: 'button', disabled: true }, icon('upload'), 'Restore users');
+  const restoreBtn = h('button', { class: 'btn btn-primary', type: 'button', disabled: true }, icon('upload'), 'Restore backup');
 
   const cards = ['merge', 'replace'].map((k) => {
     const c = h('div', { class: 'radio-card' + (k === mode ? ' active' : ''), role: 'radio' },
@@ -5547,11 +6224,11 @@ async function pageBackup(root) {
   dl.addEventListener('click', () => download(dl));
 
   root.replaceChildren(h('div', { class: 'cards c2' },
-    h('div', { class: 'card' }, cardTitle('download', 'Download database'),
-      h('p', { class: 'muted', style: 'margin-top:0', text: 'Saves every user with their password, expiry, connection limit, speed limit and bandwidth usage in one file. Use it to move to a new server or as a safety copy.' }),
-      h('div', { class: 'callout' }, 'The file contains password hashes. Keep it private.'),
+    h('div', { class: 'card' }, cardTitle('download', 'Download backup'),
+      h('p', { class: 'muted', style: 'margin-top:0', text: 'Saves every user (password, expiry, limits, usage) and the setup of every protocol (Xray inbounds, OpenVPN, SlowDNS, Slipstream, UDP Custom, WireGuard and AmneziaWG with their keys, certificates and client profiles) in one file. Use it to move to a new server or as a safety copy.' }),
+      h('div', { class: 'callout' }, 'The file contains password hashes and private keys. Keep it private.'),
       h('div', { class: 'section-gap' }, dl)),
-    h('div', { class: 'card' }, cardTitle('upload', 'Restore database'),
+    h('div', { class: 'card' }, cardTitle('upload', 'Restore backup'),
       field('Backup file', fileInput), fileInfo,
       h('div', { class: 'section-gap radio-cards' }, cards),
       restoreBtn)));
@@ -5588,6 +6265,28 @@ async function pageSettings(root) {
       h('div', { class: 'grid-2' }, field('New password', np, 'At least 8 characters. Leave empty to keep it.'), field('Repeat new password', np2)),
       err, save),
     h('div', { class: 'card' }, cardTitle('server', 'About'), rows.root)));
+  const extra = h('div');
+  root.prepend(extra);
+  settingsExtras(extra).catch((e) => { if (e.message !== 'Session ended') toast(e.message, 'bad'); });
+}
+
+async function settingsExtras(box) {
+  const d = await api('/overview');
+  const tag = (r) => h('span', { class: 'badge ' + (r.listening ? 'good' : 'off') }, h('span', { class: 'dot ' + (r.listening ? 'good' : '') }), r.listening ? 'Listening' : 'Not listening');
+  const table = h('div', { class: 'table-wrap' }, h('table', { style: 'min-width:0' },
+    h('thead', null, h('tr', null, ['Service', 'Port', 'Proto', 'Used for', 'Status'].map((t) => h('th', { text: t })))),
+    h('tbody', null, d.ports.map((r) => h('tr', null, h('td', { text: r.service }), h('td', { class: 'mono', text: r.port }), h('td', { text: r.proto.toUpperCase() }),
+      h('td', { text: r.label }), h('td', null, tag(r)))))));
+  const srv = kvList([['host', 'Server host'], ['ip', 'IP address'], ['ssh', 'SSH port'], ['ufw', 'Firewall (ufw)']]);
+  srv.set('host', d.server.host || '-'); srv.set('ip', d.server.ip || '-'); srv.set('ssh', String(d.server.ssh_port)); srv.set('ufw', d.server.ufw ? 'active (ports are opened automatically)' : 'not active');
+  box.replaceChildren(
+    h('div', { class: 'card section-gap' }, cardTitle('server', 'Ports and services'),
+      h('p', { class: 'hint', text: 'Every port this server uses and what runs on it. Open the same ports in your VPS provider firewall. A DNS tunnel port shows Listening when its internal port is up (the public port is redirected to it).' }), table),
+    ...d.dns.map((x) => h('div', null, recordsCard(x.label + ' records for ' + x.domain, { records: x.records, domain: x.domain, port: x.port }),
+      h('div', { class: 'card section-gap' }, cardTitle('key', x.label + ' keys'),
+        x.pubkey ? copyRow('Server public key', x.pubkey) : null, x.fingerprint ? copyRow('Certificate SHA-256', x.fingerprint) : null))),
+    h('div', { class: 'card section-gap' }, cardTitle('server', 'Server'), srv.root),
+    h('div', { class: 'section-gap' }));
 }
 
 /* ------------------------------------------------------------------ start */
@@ -5616,7 +6315,7 @@ PANEL_JS_EOF
 
     cat > /etc/systemd/system/ws-panel.service << EOF
 [Unit]
-Description=SSH Manager by Coldplay (web panel)
+Description=VPN Manager by Coldplay (web panel)
 After=network.target ssh.service
 
 [Service]
@@ -5647,7 +6346,7 @@ else
 fi
 
 # ---------- menu ----------
-echo -e "${YELLOW}[10/14] Installing menu...${NC}"
+echo -e "${YELLOW}[10/18] Installing menu...${NC}"
 cat_uninstaller > /usr/local/bin/ws-uninstall
 chmod 700 /usr/local/bin/ws-uninstall
 
@@ -5953,7 +6652,7 @@ torrent_toggle() {
 
 panel_menu() {
     header
-    echo -e " ${YELLOW}--- Web panel (SSH Manager) ---${NC}"
+    echo -e " ${YELLOW}--- Web panel (VPN Manager) ---${NC}"
     echo
     local info port path user host out o np
     info=$(python3 /usr/local/bin/ssh-manager-panel.py info 2>/dev/null)
@@ -6010,6 +6709,59 @@ panel_menu() {
             fi
             ;;
         3) systemctl restart ws-panel && echo -e " ${GREEN}Panel restarted.${NC}" ;;
+    esac
+    pause
+}
+
+autoreboot_toggle() {
+    header
+    if systemctl is-enabled --quiet ws-autoreboot.timer 2>/dev/null; then
+        /usr/local/bin/ws-autoreboot off; touch /etc/sshws/autoreboot.off
+    else
+        rm -f /etc/sshws/autoreboot.off; /usr/local/bin/ws-autoreboot on
+    fi
+    pause
+}
+
+protocols_report() {
+    header
+    echo -e " ${YELLOW}--- Protocols, ports and DNS records ---${NC}"
+    python3 /usr/local/bin/ssh-manager-panel.py report 2>/dev/null || echo -e " ${RED}The web panel is not installed.${NC}"
+    pause
+}
+
+backup_menu() {
+    header
+    echo -e " ${YELLOW}--- Backup / restore (all users and protocols) ---${NC}"
+    echo
+    echo -e "  ${GREEN}1)${NC} Create a backup now"
+    echo -e "  ${GREEN}2)${NC} Restore from a backup file (merge)"
+    echo -e "  ${GREEN}3)${NC} Restore from a backup file (replace: users missing from the file are deleted)"
+    echo -e "  ${RED}0)${NC} Back"
+    echo
+    local o f out
+    read -r -p " Select: " o
+    case $o in
+        1)
+            f=/root/vpn-manager-backup-$(date +%Y%m%d-%H%M).json
+            out=$(python3 /usr/local/bin/ssh-manager-panel.py backup "$f" 2>&1)
+            if [[ $out == *ok=1* ]]; then
+                echo -e " ${GREEN}Saved: ${WHITE}$f${NC}"
+                echo -e " It holds password hashes and private keys: keep it private."
+            else
+                echo -e " ${RED}Backup failed: $out${NC}"
+            fi ;;
+        2|3)
+            read -r -p " Backup file path: " f
+            if [[ ! -f $f ]]; then
+                echo -e " ${RED}File not found.${NC}"
+            else
+                systemctl stop ws-panel 2>/dev/null
+                if [[ $o == 3 ]]; then out=$(python3 /usr/local/bin/ssh-manager-panel.py restore "$f" replace 2>&1)
+                else out=$(python3 /usr/local/bin/ssh-manager-panel.py restore "$f" 2>&1); fi
+                systemctl start ws-panel 2>/dev/null
+                if [[ $out == *ok=1* ]]; then echo -e " ${GREEN}Restored: $out${NC}"; else echo -e " ${RED}Restore failed: $out${NC}"; fi
+            fi ;;
     esac
     pause
 }
@@ -6097,7 +6849,11 @@ service_status() {
     echo -e " ${YELLOW}--- Services ---${NC}"
     echo
     local s
-    for s in ws-proxy ws-tls ssh udpgw ws-connlimit ws-panel ws-xray; do
+    local svcs=(ws-proxy ws-tls ssh udpgw ws-connlimit ws-panel ws-xray)
+    for s in ws-ovpn-udp ws-ovpn-tcp ws-slowdns ws-udpcustom ws-awg ws-wg ws-slipstream; do
+        [[ -f /etc/systemd/system/$s.service ]] && svcs+=("$s")
+    done
+    for s in "${svcs[@]}"; do
         if systemctl is-active --quiet "$s" 2>/dev/null || { [[ $s == ssh ]] && systemctl is-active --quiet sshd 2>/dev/null; }; then
             echo -e " $s : ${GREEN}running${NC}"
         else
@@ -6147,7 +6903,10 @@ while true; do
     echo -e " ${GREEN}11)${NC} Torrent blocking on/off"
     echo -e " ${GREEN}12)${NC} Web panel (URL / password)"
     echo -e " ${GREEN}13)${NC} Install Xray-core (inbound manager)"
-    echo -e " ${RED}14)${NC} Uninstall VPN Manager"
+    echo -e " ${GREEN}14)${NC} Protocols: ports and DNS (NS) records"
+    echo -e " ${GREEN}15)${NC} Backup / restore (all users and protocols)"
+    echo -e " ${GREEN}17)${NC} Auto reboot every 48 hours on/off"
+    echo -e " ${RED}16)${NC} Uninstall VPN Manager (all protocols)"
     echo -e "  ${RED}0)${NC} Exit"
     echo
     read -r -p " Select option: " opt
@@ -6165,7 +6924,10 @@ while true; do
         11) torrent_toggle ;;
         12) panel_menu ;;
         13) install_xray ;;
-        14) /usr/local/bin/ws-uninstall; exit $? ;;
+        14) protocols_report ;;
+        15) backup_menu ;;
+        16) /usr/local/bin/ws-uninstall; exit $? ;;
+        17) autoreboot_toggle ;;
         0) clear; exit 0 ;;
         *) echo -e " ${RED}Invalid option.${NC}"; sleep 1 ;;
     esac
@@ -6174,7 +6936,7 @@ MENU_EOF
 chmod +x /usr/local/bin/wsmenu
 
 # ---------- OpenVPN ----------
-echo -e "${YELLOW}[11/14] Installing OpenVPN...${NC}"
+echo -e "${YELLOW}[11/18] Installing OpenVPN...${NC}"
 OVPN_OK=0
 if apt-get install -y openvpn openssl iptables >/dev/null 2>&1 && command -v openvpn >/dev/null 2>&1 \
    && [[ -f /usr/local/bin/ssh-manager-panel.py ]]; then
@@ -6527,7 +7289,7 @@ else
 fi
 
 # ---------- Xray-core ----------
-echo -e "${YELLOW}[12/14] Installing Xray-core...${NC}"
+echo -e "${YELLOW}[12/18] Installing Xray-core...${NC}"
 XRAY_OK=0
 if [[ -x /usr/local/bin/xray ]]; then
     XRAY_OK=1
@@ -6543,7 +7305,7 @@ else
     rm -f /tmp/xray-install.sh
 fi
 
-echo -e "${YELLOW}[13/14] Setting up the Xray inbound manager...${NC}"
+echo -e "${YELLOW}[13/18] Setting up the Xray inbound manager...${NC}"
 XRAY_VER=""
 if [[ $XRAY_OK == 1 ]]; then
     systemctl disable --now xray >/dev/null 2>&1      # the installer's own service is not used
@@ -6559,17 +7321,46 @@ else
 fi
 
 # ---------- SlowDNS (dnstt) ----------
-echo -e "${YELLOW}[14/14] Installing SlowDNS (dnstt)...${NC}"
+# ---------- small-VPS friendly builds: one job at a time, low priority, temporary swap, build files on disk (not RAM) ----------
+MEM_MB=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
+CPUS=$(nproc 2>/dev/null || echo 1)
+if (( MEM_MB < 2000 || CPUS < 2 )); then BUILD_JOBS=1; else BUILD_JOBS=$(( CPUS > 4 ? 4 : CPUS )); fi
+BUILD_SWAP=""
+build_swap_on() {
+    local swp free
+    swp=$(awk '/SwapTotal/{print int($2/1024)}' /proc/meminfo)
+    (( MEM_MB + swp >= 2500 )) && return 0
+    [[ -x /usr/local/bin/dnstt-server && -x /usr/local/bin/udp-custom-server && -x /usr/local/bin/amneziawg-go && -x /usr/local/bin/slipstream-server ]] && return 0
+    free=$(df -Pm /var/tmp 2>/dev/null | awk 'NR==2{print $4}')
+    (( ${free:-0} >= 3000 )) || return 0
+    local f=/var/tmp/ws-build.swap
+    { fallocate -l 2048M "$f" 2>/dev/null || dd if=/dev/zero of="$f" bs=1M count=2048 status=none; } || { rm -f "$f"; return 0; }
+    chmod 600 "$f"
+    if mkswap "$f" >/dev/null 2>&1 && swapon "$f" 2>/dev/null; then
+        BUILD_SWAP=$f
+        echo -e "  Low memory (${MEM_MB} MB): using a temporary 2 GB swap file while compiling."
+    else
+        rm -f "$f"
+    fi
+}
+build_swap_off() {
+    [[ -n $BUILD_SWAP ]] || return 0
+    swapoff "$BUILD_SWAP" 2>/dev/null; rm -f "$BUILD_SWAP"; BUILD_SWAP=""
+}
+trap build_swap_off EXIT
+
+echo -e "${YELLOW}[14/18] Installing SlowDNS (dnstt)...${NC}"
+build_swap_on
 SDNS_OK=0
 if [[ ! -x /usr/local/bin/dnstt-server && -f /usr/local/bin/ssh-manager-panel.py ]]; then
-    apt-get install -y golang-go git ca-certificates >/dev/null 2>&1
-    sdns_tmp=$(mktemp -d)
+    apt-get install -y --no-install-recommends golang-go git ca-certificates >/dev/null 2>&1
+    sdns_tmp=$(mktemp -d -p /var/tmp)
     (
         cd "$sdns_tmp" || exit 1
-        export HOME=/root GOPATH="$sdns_tmp/gopath" GOCACHE="$sdns_tmp/gocache" GOFLAGS=-mod=mod
+        export HOME=/root GOPATH="$sdns_tmp/gopath" GOCACHE="$sdns_tmp/gocache" GOFLAGS="-mod=mod -p=$BUILD_JOBS"
         git clone -q https://www.bamsoftware.com/git/dnstt.git || exit 1
         cd dnstt/dnstt-server || exit 1
-        go build -o /usr/local/bin/dnstt-server . || exit 1
+        nice -n 15 go build -ldflags="-s -w" -o /usr/local/bin/dnstt-server . || exit 1
     ) >/tmp/dnstt-build.log 2>&1
     rm -rf "$sdns_tmp"
 fi
@@ -6613,6 +7404,7 @@ After=network-online.target ws-proxy.service
 Type=simple
 User=nobody
 RuntimeDirectory=ws-dnstt
+Environment=GOGC=50 GOMEMLIMIT=96MiB
 RuntimeDirectoryMode=0700
 EnvironmentFile=-/etc/sshws/slowdns/slowdns.env
 ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/slowdns/server.key /run/ws-dnstt/server.key
@@ -6638,6 +7430,701 @@ EOF
     fi
 else
     echo -e "${RED}  dnstt could not be built (see /tmp/dnstt-build.log). Everything else is installed; re-run the installer to retry.${NC}"
+fi
+
+# ---------- modern Go toolchain (udp_custom and amneziawg-go need Go 1.25+; the distro Go is often older) ----------
+GO_BIN=""
+ensure_modern_go() {
+    if [[ -x /usr/local/go-ws/bin/go ]]; then GO_BIN=/usr/local/go-ws/bin/go; return 0; fi
+    local arch ver
+    case $(uname -m) in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) return 1 ;; esac
+    ver=$(curl -fsS -m 20 'https://go.dev/VERSION?m=text' 2>/dev/null | head -1)
+    [[ $ver =~ ^go[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || return 1
+    curl -fsSL -m 600 "https://go.dev/dl/${ver}.linux-${arch}.tar.gz" -o /var/tmp/go-ws.tgz || return 1
+    rm -rf /usr/local/go-ws.new && mkdir -p /usr/local/go-ws.new || return 1
+    tar -xzf /var/tmp/go-ws.tgz -C /usr/local/go-ws.new --strip-components=1 || { rm -rf /usr/local/go-ws.new /var/tmp/go-ws.tgz; return 1; }
+    rm -rf /usr/local/go-ws && mv /usr/local/go-ws.new /usr/local/go-ws
+    rm -f /var/tmp/go-ws.tgz
+    GO_BIN=/usr/local/go-ws/bin/go
+    [[ -x $GO_BIN ]]
+}
+public_host() {
+    local h=${DOMAIN:-}
+    [[ -z $h ]] && h=$(curl -s -m 5 ifconfig.me 2>/dev/null)
+    [[ -z $h ]] && h=$(hostname -I | awk '{print $1}')
+    echo "$h"
+}
+
+# ---------- UDP Custom (udp_custom server) ----------
+echo -e "${YELLOW}[15/18] Installing UDP Custom...${NC}"
+UDPC_OK=0
+UDPC_COMMIT=1a2fd5e331ba864d65860a4b9d65ef83122eee26
+UDPC_LISTEN=36712
+UDPC_RANGE=25000-25499
+if [[ ! -x /usr/local/bin/udp-custom-server ]]; then
+    apt-get install -y --no-install-recommends git ca-certificates >/dev/null 2>&1
+    if ensure_modern_go; then
+        udpc_tmp=$(mktemp -d -p /var/tmp)
+        (
+            cd "$udpc_tmp" || exit 1
+            export HOME=/root GOPATH="$udpc_tmp/gopath" GOCACHE="$udpc_tmp/gocache" GOTOOLCHAIN=local CGO_ENABLED=0
+            git clone -q https://github.com/NNdroid/udp_custom.git src || exit 1
+            cd src && git checkout -q "$UDPC_COMMIT" || exit 1
+            GOFLAGS="-p=$BUILD_JOBS" nice -n 15 "$GO_BIN" build -trimpath -ldflags="-s -w" -o /usr/local/bin/udp-custom-server . || exit 1
+        ) >/tmp/udpcustom-build.log 2>&1
+        rm -rf "$udpc_tmp"
+    fi
+fi
+if [[ -x /usr/local/bin/udp-custom-server ]]; then
+    mkdir -p /etc/sshws/udpcustom
+    chmod 700 /etc/sshws/udpcustom
+    if [[ ! -s /etc/sshws/udpcustom/config.json ]]; then
+        UDPC_PASS=$(openssl rand -base64 24 | tr -d '/+=\n' | cut -c1-24)
+        UDPC_HOST=$(public_host) UDPC_PASS=$UDPC_PASS UDPC_LISTEN=$UDPC_LISTEN UDPC_RANGE=$UDPC_RANGE SSH_PORT=$SSH_PORT python3 - << 'PY'
+import json, os
+cfg = {
+    "listen": ":" + os.environ["UDPC_LISTEN"],
+    "port_range": os.environ["UDPC_RANGE"],
+    "host": os.environ["UDPC_HOST"],
+    "target": "tcp://127.0.0.1:" + os.environ["SSH_PORT"],
+    "passwords": [os.environ["UDPC_PASS"]],
+    "magic": "UDPC",
+    "origdst": True,
+    "sendsock_max": 512,
+    "log_level": "warn",
+}
+p = "/etc/sshws/udpcustom/config.json"
+fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump(cfg, f, indent=2)
+PY
+    fi
+    cat > /usr/local/bin/udpcustom-nat << 'UDPC_NAT_EOF'
+#!/bin/bash
+# Redirects the public UDP Custom port range to the local server port - Script by Coldplay
+CHAIN=WSUDPC
+CFG=/etc/sshws/udpcustom/config.json
+RANGE=$(python3 -c 'import json;print(json.load(open("'$CFG'")).get("port_range",""))' 2>/dev/null)
+LISTEN=$(python3 -c 'import json;print(json.load(open("'$CFG'")).get("listen",":36712").split(":")[-1])' 2>/dev/null)
+clear_rules() {
+    for ipt in iptables ip6tables; do
+        command -v $ipt >/dev/null 2>&1 || continue
+        $ipt -t nat -D PREROUTING -j $CHAIN 2>/dev/null
+        $ipt -t nat -F $CHAIN 2>/dev/null; $ipt -t nat -X $CHAIN 2>/dev/null
+    done
+}
+case "$1" in
+apply)
+    clear_rules
+    [[ $RANGE =~ ^([0-9]+)-([0-9]+)$ ]] || exit 0
+    for ipt in iptables ip6tables; do
+        command -v $ipt >/dev/null 2>&1 || continue
+        $ipt -t nat -N $CHAIN 2>/dev/null || continue
+        $ipt -t nat -A $CHAIN -p udp --dport "${BASH_REMATCH[1]}:${BASH_REMATCH[2]}" -j REDIRECT --to-ports "$LISTEN"
+        $ipt -t nat -I PREROUTING 1 -j $CHAIN
+    done ;;
+clear) clear_rules ;;
+*) echo "usage: udpcustom-nat apply|clear"; exit 1 ;;
+esac
+exit 0
+UDPC_NAT_EOF
+    chmod 755 /usr/local/bin/udpcustom-nat
+    cat > /usr/local/bin/udpcustom-info << 'UDPC_INFO_EOF'
+#!/bin/bash
+# Shows what to enter in the app: Settings > UDP Custom
+python3 - << 'PY'
+import json
+c = json.load(open("/etc/sshws/udpcustom/config.json"))
+print("Server host :", c.get("host"))
+print("Port range  :", c.get("port_range"), "(server listens on UDP", c.get("listen", "").lstrip(":") + ")")
+print("Password    :", c["passwords"][0])
+print("Forwards to :", c.get("target"))
+PY
+UDPC_INFO_EOF
+    chmod 755 /usr/local/bin/udpcustom-info
+    cat > /etc/systemd/system/ws-udpcustom.service << 'EOF'
+[Unit]
+Description=UDP Custom (udp_custom server) managed by the VPN panel
+After=network-online.target ssh.service
+
+[Service]
+Type=simple
+User=nobody
+RuntimeDirectory=ws-udpcustom
+Environment=GOGC=50 GOMEMLIMIT=96MiB
+RuntimeDirectoryMode=0700
+ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/udpcustom/config.json /run/ws-udpcustom/config.json
+ExecStart=/usr/local/bin/udp-custom-server -c /run/ws-udpcustom/config.json
+ExecStartPost=+/usr/local/bin/udpcustom-nat apply
+ExecStopPost=+/usr/local/bin/udpcustom-nat clear
+NoNewPrivileges=true
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable ws-udpcustom >/dev/null 2>&1
+    systemctl restart ws-udpcustom
+    sleep 1
+    if systemctl is-active --quiet ws-udpcustom; then
+        UDPC_OK=1
+        echo -e "  Ready. Show the app settings with: udpcustom-info"
+    else
+        echo -e "${RED}  UDP Custom did not start (check: journalctl -u ws-udpcustom).${NC}"
+    fi
+else
+    echo -e "${RED}  udp_custom could not be built (see /tmp/udpcustom-build.log). Everything else is installed; re-run the installer to retry.${NC}"
+fi
+
+# ---------- AmneziaWG (amneziawg-go + amneziawg-tools) ----------
+echo -e "${YELLOW}[16/18] Installing AmneziaWG...${NC}"
+AWG_OK=0
+AWG_GO_COMMIT=08fe3d33bbb116be09a6183d02609311b8b0c9e8
+AWG_TOOLS_COMMIT=ee0f0a9aa34ff0a0da4b3433b9512781cfe02843
+AWG_PORT=51820
+AWG_NET=10.66.66
+if [[ ! -x /usr/local/bin/amneziawg-go || ! -x /usr/local/bin/awg-quick || ! -x /usr/local/bin/awg ]]; then
+    apt-get install -y --no-install-recommends git ca-certificates build-essential iptables iproute2 >/dev/null 2>&1
+    if ensure_modern_go; then
+        awg_tmp=$(mktemp -d -p /var/tmp)
+        (
+            cd "$awg_tmp" || exit 1
+            export HOME=/root GOPATH="$awg_tmp/gopath" GOCACHE="$awg_tmp/gocache" GOTOOLCHAIN=local
+            git clone -q https://github.com/amnezia-vpn/amneziawg-go.git go || exit 1
+            ( cd go && git checkout -q "$AWG_GO_COMMIT" && GOFLAGS="-p=$BUILD_JOBS" PATH="$(dirname "$GO_BIN"):$PATH" nice -n 15 make -j"$BUILD_JOBS" && install -m 0755 amneziawg-go /usr/local/bin/amneziawg-go ) || exit 1
+            git clone -q https://github.com/amnezia-vpn/amneziawg-tools.git tools || exit 1
+            ( cd tools && git checkout -q "$AWG_TOOLS_COMMIT" && nice -n 15 make -j"$BUILD_JOBS" -C src PREFIX=/usr/local WITH_BASHCOMPLETION=no WITH_SYSTEMDUNITS=no install ) || exit 1
+        ) >/tmp/awg-build.log 2>&1
+        rm -rf "$awg_tmp"
+    fi
+fi
+if [[ -x /usr/local/bin/amneziawg-go && -x /usr/local/bin/awg-quick && -x /usr/local/bin/awg ]]; then
+    mkdir -p /etc/amnezia/amneziawg /etc/sshws/awg/clients
+    chmod 700 /etc/amnezia/amneziawg /etc/sshws/awg /etc/sshws/awg/clients
+    if [[ ! -s /etc/amnezia/amneziawg/awg0.conf ]]; then
+        rnd() { shuf -i "$1-$2" -n 1; }
+        AWG_PRIV=$(/usr/local/bin/awg genkey)
+        AWG_PUB=$(echo "$AWG_PRIV" | /usr/local/bin/awg pubkey)
+        JC=$(rnd 4 8); JMIN=$(rnd 40 64); JMAX=$(rnd 90 200)
+        S1=$(rnd 15 120); S2=$(rnd 15 120)
+        while [[ $((S1 + 56)) -eq $S2 ]]; do S2=$(rnd 15 120); done
+        mapfile -t HS < <(shuf -i 5-2147483647 -n 4)
+        umask 077
+        cat > /etc/sshws/awg/params.env << EOF
+AWG_PORT=${AWG_PORT}
+AWG_NET=${AWG_NET}
+AWG_PUBLIC_KEY=${AWG_PUB}
+JC=${JC}
+JMIN=${JMIN}
+JMAX=${JMAX}
+S1=${S1}
+S2=${S2}
+H1=${HS[0]}
+H2=${HS[1]}
+H3=${HS[2]}
+H4=${HS[3]}
+EOF
+        cat > /etc/amnezia/amneziawg/awg0.conf << EOF
+[Interface]
+PrivateKey = ${AWG_PRIV}
+Address = ${AWG_NET}.1/24
+ListenPort = ${AWG_PORT}
+Jc = ${JC}
+Jmin = ${JMIN}
+Jmax = ${JMAX}
+S1 = ${S1}
+S2 = ${S2}
+H1 = ${HS[0]}
+H2 = ${HS[1]}
+H3 = ${HS[2]}
+H4 = ${HS[3]}
+PostUp = iptables -t nat -A POSTROUTING -s ${AWG_NET}.0/24 ! -d ${AWG_NET}.0/24 -j MASQUERADE
+PostUp = iptables -I FORWARD -i awg0 -j ACCEPT
+PostUp = iptables -I FORWARD -o awg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+PostDown = iptables -t nat -D POSTROUTING -s ${AWG_NET}.0/24 ! -d ${AWG_NET}.0/24 -j MASQUERADE
+PostDown = iptables -D FORWARD -i awg0 -j ACCEPT
+PostDown = iptables -D FORWARD -o awg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+EOF
+        umask 022
+    fi
+    echo 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/99-sshws-awg.conf
+    sysctl -qw net.ipv4.ip_forward=1
+    cat > /usr/local/bin/awg-client << 'AWG_CLIENT_EOF'
+#!/usr/bin/env python3
+"""AmneziaWG client manager - Script by Coldplay
+usage: awg-client add NAME | show NAME | list | remove NAME"""
+import os, re, subprocess, sys, urllib.request
+
+CONF = "/etc/amnezia/amneziawg/awg0.conf"
+DIR = "/etc/sshws/awg"
+CLIENTS = DIR + "/clients"
+NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+def env():
+    d = {}
+    for line in open(DIR + "/params.env"):
+        if "=" in line:
+            k, v = line.strip().split("=", 1)
+            d[k] = v
+    return d
+
+def host():
+    try:
+        h = open("/etc/sshws/domain").read().strip()
+        if h:
+            return h
+    except OSError:
+        pass
+    try:
+        return urllib.request.urlopen("https://ifconfig.me", timeout=5).read().decode().strip()
+    except Exception:
+        return subprocess.check_output(["hostname", "-I"]).decode().split()[0]
+
+def awg(*a, inp=None):
+    return subprocess.run(["/usr/local/bin/awg", *a], input=inp, capture_output=True, text=True, check=True).stdout.strip()
+
+def used_ips():
+    return {int(m.group(1)) for m in re.finditer(r"AllowedIPs\s*=\s*[0-9.]+\.(\d+)/32", open(CONF).read())}
+
+def render(priv, ip, e):
+    return (
+        "[Interface]\n"
+        f"PrivateKey = {priv}\nAddress = {e['AWG_NET']}.{ip}/32\nDNS = 1.1.1.1\nMTU = 1280\n"
+        f"Jc = {e['JC']}\nJmin = {e['JMIN']}\nJmax = {e['JMAX']}\nS1 = {e['S1']}\nS2 = {e['S2']}\n"
+        f"H1 = {e['H1']}\nH2 = {e['H2']}\nH3 = {e['H3']}\nH4 = {e['H4']}\n\n"
+        "[Peer]\n"
+        f"PublicKey = {e['AWG_PUBLIC_KEY']}\nAllowedIPs = 0.0.0.0/0\nEndpoint = {host()}:{e['AWG_PORT']}\nPersistentKeepalive = 25\n"
+    )
+
+def live():
+    return subprocess.run(["/usr/local/bin/awg", "show", "awg0"], capture_output=True).returncode == 0
+
+def main():
+    if os.geteuid() != 0:
+        sys.exit("Run as root.")
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    name = sys.argv[2] if len(sys.argv) > 2 else ""
+    e = env()
+    if cmd == "list":
+        for f in sorted(os.listdir(CLIENTS)):
+            print(f[:-5])
+    elif cmd == "show" and NAME_RE.match(name):
+        sys.stdout.write(open(f"{CLIENTS}/{name}.conf").read())
+    elif cmd == "add" and NAME_RE.match(name):
+        path = f"{CLIENTS}/{name}.conf"
+        if os.path.exists(path):
+            sys.exit("A client with that name already exists.")
+        free = [i for i in range(2, 255) if i not in used_ips()]
+        if not free:
+            sys.exit("No free addresses.")
+        ip = free[0]
+        priv = awg("genkey"); pub = awg("pubkey", inp=priv + "\n"); psk = awg("genpsk")
+        text = render(priv, ip, e).replace("PublicKey =", f"PresharedKey = {psk}\nPublicKey =", 1)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        with open(CONF, "a") as f:
+            f.write(f"\n# client: {name}\n[Peer]\nPublicKey = {pub}\nPresharedKey = {psk}\nAllowedIPs = {e['AWG_NET']}.{ip}/32\n")
+        if live():
+            pf = f"/run/awg-psk-{os.getpid()}"
+            fd = os.open(pf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(psk + "\n")
+            try:
+                awg("set", "awg0", "peer", pub, "preshared-key", pf, "allowed-ips", f"{e['AWG_NET']}.{ip}/32")
+            finally:
+                os.unlink(pf)
+        sys.stdout.write(text)
+    elif cmd == "remove" and NAME_RE.match(name):
+        path = f"{CLIENTS}/{name}.conf"
+        if not os.path.exists(path):
+            sys.exit("No such client.")
+        s = open(CONF).read()
+        blocks = re.split(r"(?m)^(?=# client: )", s)
+        keep, pub = [], None
+        for b in blocks:
+            if b.startswith(f"# client: {name}\n"):
+                pub = re.search(r"PublicKey = (\S+)", b).group(1)
+            else:
+                keep.append(b)
+        open(CONF, "w").write("".join(keep))
+        if pub and live():
+            awg("set", "awg0", "peer", pub, "remove")
+        os.unlink(path)
+        print("Removed.")
+    else:
+        sys.exit(__doc__)
+
+main()
+AWG_CLIENT_EOF
+    chmod 755 /usr/local/bin/awg-client
+    cat > /etc/systemd/system/ws-awg.service << 'EOF'
+[Unit]
+Description=AmneziaWG server (awg0) managed by the VPN panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=WG_QUICK_USERSPACE_IMPLEMENTATION=/usr/local/bin/amneziawg-go
+Environment=GOGC=50 GOMEMLIMIT=64MiB
+Environment=PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/local/bin/awg-quick up awg0
+ExecStop=/usr/local/bin/awg-quick down awg0
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable ws-awg >/dev/null 2>&1
+    systemctl restart ws-awg
+    sleep 1
+    if systemctl is-active --quiet ws-awg && /usr/local/bin/awg show awg0 >/dev/null 2>&1; then
+        AWG_OK=1
+        echo -e "  Ready. Create a client profile with: awg-client add NAME  (import the output in the app)"
+    else
+        echo -e "${RED}  AmneziaWG did not start (check: journalctl -u ws-awg).${NC}"
+    fi
+else
+    echo -e "${RED}  AmneziaWG could not be built (see /tmp/awg-build.log). Everything else is installed; re-run the installer to retry.${NC}"
+fi
+
+# ---------- Slipstream (QUIC over DNS) server ----------
+echo -e "${YELLOW}[17/18] Installing Slipstream (QUIC over DNS)...${NC}"
+SS_OK=0
+SS_COMMIT=7de506b222c83ae97a19a618e33fe26899af1bd5
+if [[ ! -x /usr/local/bin/slipstream-server ]]; then
+    apt-get install -y --no-install-recommends git ca-certificates curl build-essential cmake pkg-config libssl-dev perl >/dev/null 2>&1
+    ss_tmp=$(mktemp -d -p /var/tmp)
+    (
+        cd "$ss_tmp" || exit 1
+        export HOME=/root CARGO_HOME="$ss_tmp/cargo" RUSTUP_HOME="$ss_tmp/rustup"
+        curl -fsSL -m 120 https://sh.rustup.rs -o rustup.sh || exit 1
+        sh rustup.sh -y --profile minimal --default-toolchain stable >/dev/null 2>&1 || exit 1
+        export PATH="$CARGO_HOME/bin:$PATH"
+        git clone -q https://github.com/Mygod/slipstream-rust.git src || exit 1
+        cd src && git checkout -q "$SS_COMMIT" && git submodule update --init --recursive -q || exit 1
+        export CARGO_BUILD_JOBS=$BUILD_JOBS CMAKE_BUILD_PARALLEL_LEVEL=$BUILD_JOBS CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0
+        (( BUILD_JOBS == 1 )) && export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+        nice -n 15 cargo build --release -p slipstream-server || exit 1
+        install -m 0755 target/release/slipstream-server /usr/local/bin/slipstream-server
+    ) >/tmp/slipstream-build.log 2>&1
+    rm -rf "$ss_tmp"
+fi
+if [[ -x /usr/local/bin/slipstream-server && -f /usr/local/bin/ssh-manager-panel.py ]]; then
+    mkdir -p /etc/sshws/slipstream
+    chmod 700 /etc/sshws/slipstream
+    if [[ ! -s /etc/sshws/slipstream/cert.pem || ! -s /etc/sshws/slipstream/key.pem ]]; then
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj "/CN=slipstream" \
+            -keyout /etc/sshws/slipstream/key.pem -out /etc/sshws/slipstream/cert.pem >/dev/null 2>&1
+        chmod 600 /etc/sshws/slipstream/key.pem; chmod 644 /etc/sshws/slipstream/cert.pem
+    fi
+    [[ -s /etc/sshws/slipstream/reset-seed ]] || { openssl rand -hex 16 > /etc/sshws/slipstream/reset-seed; chmod 600 /etc/sshws/slipstream/reset-seed; }
+    cat > /usr/local/bin/slipstream-nat << 'SS_NAT_EOF'
+#!/bin/bash
+# Redirects the public DNS port to the local Slipstream server - Script by Coldplay
+CHAIN=WSSLIP
+[[ -f /etc/sshws/slipstream/nat.env ]] && . /etc/sshws/slipstream/nat.env
+PUBLIC_PORT=${PUBLIC_PORT:-53}; INTERNAL_PORT=${INTERNAL_PORT:-5301}
+clear_rules() {
+    for ipt in iptables ip6tables; do
+        command -v $ipt >/dev/null 2>&1 || continue
+        $ipt -t nat -D PREROUTING -j $CHAIN 2>/dev/null
+        $ipt -t nat -F $CHAIN 2>/dev/null; $ipt -t nat -X $CHAIN 2>/dev/null
+    done
+}
+case "$1" in
+apply)
+    clear_rules
+    for ipt in iptables ip6tables; do
+        command -v $ipt >/dev/null 2>&1 || continue
+        $ipt -t nat -N $CHAIN 2>/dev/null || continue
+        $ipt -t nat -A $CHAIN -p udp --dport "$PUBLIC_PORT" -j REDIRECT --to-ports "$INTERNAL_PORT"
+        $ipt -t nat -I PREROUTING 1 -j $CHAIN
+    done ;;
+clear) clear_rules ;;
+*) echo "usage: slipstream-nat apply|clear"; exit 1 ;;
+esac
+exit 0
+SS_NAT_EOF
+    chmod 755 /usr/local/bin/slipstream-nat
+    cat > /usr/local/bin/slipstream-info << 'SS_INFO_EOF'
+#!/bin/bash
+# Shows what to enter in the app: Settings > Slipstream
+D=/etc/sshws/slipstream
+[[ -f $D/slipstream.env ]] && . $D/slipstream.env
+PORT=$(python3 -c 'import json;print(json.load(open("/etc/sshws/slipstream.json")).get("public_port","53"))' 2>/dev/null)
+echo "Tunnel domain : ${SS_DOMAIN:-not set (panel > Slipstream Manager)}"
+echo "Public UDP    : ${PORT:-53}"
+echo "Forwards to   : ${SS_TARGET:-127.0.0.1:22}"
+echo "Fingerprint   : $(openssl x509 -in $D/cert.pem -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)"
+echo
+echo "Server certificate (paste into the app, optional but recommended):"
+cat $D/cert.pem
+SS_INFO_EOF
+    chmod 755 /usr/local/bin/slipstream-info
+    cat > /etc/systemd/system/ws-slipstream.service << 'EOF'
+[Unit]
+Description=Slipstream server (QUIC over DNS) managed by the VPN panel
+After=network-online.target ssh.service
+
+[Service]
+Type=simple
+User=nobody
+RuntimeDirectory=ws-slipstream
+RuntimeDirectoryMode=0700
+EnvironmentFile=-/etc/sshws/slipstream/slipstream.env
+ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/slipstream/key.pem /run/ws-slipstream/key.pem
+ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/slipstream/cert.pem /run/ws-slipstream/cert.pem
+ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/slipstream/reset-seed /run/ws-slipstream/reset-seed
+ExecStart=/usr/local/bin/slipstream-server --dns-listen-port ${SS_INTERNAL} --target-address ${SS_TARGET} --domain ${SS_DOMAIN} --cert /run/ws-slipstream/cert.pem --key /run/ws-slipstream/key.pem --reset-seed /run/ws-slipstream/reset-seed
+ExecStartPost=+/usr/local/bin/slipstream-nat apply
+ExecStopPost=+/usr/local/bin/slipstream-nat clear
+NoNewPrivileges=true
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl disable ws-slipstream >/dev/null 2>&1
+    SS_INFO=$(SSH_PORT=$SSH_PORT python3 /usr/local/bin/ssh-manager-panel.py setup-slipstream 2>&1)
+    if [[ $SS_INFO == *ok=1* ]]; then
+        SS_OK=1
+        echo -e "  Ready. Set the tunnel domain in the panel: Slipstream Manager."
+    else
+        echo -e "${RED}  Slipstream setup failed: ${SS_INFO}${NC}"
+    fi
+else
+    echo -e "${RED}  slipstream-server could not be built (see /tmp/slipstream-build.log). Everything else is installed; re-run the installer to retry.${NC}"
+fi
+
+build_swap_off
+apt-get clean >/dev/null 2>&1
+
+# ---------- WireGuard (kernel module + wireguard-tools) ----------
+echo -e "${YELLOW}[18/18] Installing WireGuard...${NC}"
+WG_OK=0
+WG_PORT=51821
+WG_NET=10.77.77
+apt-get install -y wireguard wireguard-tools iptables iproute2 >/dev/null 2>&1
+if command -v wg >/dev/null 2>&1 && command -v wg-quick >/dev/null 2>&1; then
+    mkdir -p /etc/wireguard /etc/sshws/wg/clients
+    chmod 700 /etc/wireguard /etc/sshws/wg /etc/sshws/wg/clients
+    echo 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/99-sshws-wg.conf
+    sysctl -qw net.ipv4.ip_forward=1
+    if [[ ! -s /etc/wireguard/wg0.conf ]]; then
+        umask 077
+        WG_PRIV=$(wg genkey)
+        WG_PUB=$(echo "$WG_PRIV" | wg pubkey)
+        cat > /etc/sshws/wg/params.env << EOF
+WG_PORT=${WG_PORT}
+WG_NET=${WG_NET}
+WG_PUBLIC_KEY=${WG_PUB}
+EOF
+        cat > /etc/wireguard/wg0.conf << EOF
+[Interface]
+PrivateKey = ${WG_PRIV}
+Address = ${WG_NET}.1/24
+ListenPort = ${WG_PORT}
+PostUp = iptables -t nat -A POSTROUTING -s ${WG_NET}.0/24 ! -d ${WG_NET}.0/24 -j MASQUERADE
+PostUp = iptables -I FORWARD -i wg0 -j ACCEPT
+PostUp = iptables -I FORWARD -o wg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+PostDown = iptables -t nat -D POSTROUTING -s ${WG_NET}.0/24 ! -d ${WG_NET}.0/24 -j MASQUERADE
+PostDown = iptables -D FORWARD -i wg0 -j ACCEPT
+PostDown = iptables -D FORWARD -o wg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+EOF
+        umask 022
+    fi
+    cat > /usr/local/bin/wg-client << 'WG_CLIENT_EOF'
+#!/usr/bin/env python3
+"""WireGuard client manager - Script by Coldplay
+usage: wg-client add NAME | show NAME | list | remove NAME"""
+import os, re, subprocess, sys, urllib.request
+
+CONF = "/etc/wireguard/wg0.conf"
+DIR = "/etc/sshws/wg"
+CLIENTS = DIR + "/clients"
+NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+def env():
+    d = {}
+    for line in open(DIR + "/params.env"):
+        if "=" in line:
+            k, v = line.strip().split("=", 1)
+            d[k] = v
+    return d
+
+def host():
+    try:
+        h = open("/etc/sshws/domain").read().strip()
+        if h:
+            return h
+    except OSError:
+        pass
+    try:
+        return urllib.request.urlopen("https://ifconfig.me", timeout=5).read().decode().strip()
+    except Exception:
+        return subprocess.check_output(["hostname", "-I"]).decode().split()[0]
+
+def awg(*a, inp=None):
+    return subprocess.run(["/usr/bin/wg", *a], input=inp, capture_output=True, text=True, check=True).stdout.strip()
+
+def used_ips():
+    return {int(m.group(1)) for m in re.finditer(r"AllowedIPs\s*=\s*[0-9.]+\.(\d+)/32", open(CONF).read())}
+
+def render(priv, ip, e):
+    return (
+        "[Interface]\n"
+        f"PrivateKey = {priv}\nAddress = {e['WG_NET']}.{ip}/32\nDNS = 1.1.1.1\nMTU = 1380\n\n"
+        "[Peer]\n"
+        f"PublicKey = {e['WG_PUBLIC_KEY']}\nAllowedIPs = 0.0.0.0/0\nEndpoint = {host()}:{e['WG_PORT']}\nPersistentKeepalive = 25\n"
+    )
+
+def live():
+    return subprocess.run(["/usr/bin/wg", "show", "wg0"], capture_output=True).returncode == 0
+
+def main():
+    if os.geteuid() != 0:
+        sys.exit("Run as root.")
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    name = sys.argv[2] if len(sys.argv) > 2 else ""
+    e = env()
+    if cmd == "list":
+        for f in sorted(os.listdir(CLIENTS)):
+            print(f[:-5])
+    elif cmd == "show" and NAME_RE.match(name):
+        sys.stdout.write(open(f"{CLIENTS}/{name}.conf").read())
+    elif cmd == "add" and NAME_RE.match(name):
+        path = f"{CLIENTS}/{name}.conf"
+        if os.path.exists(path):
+            sys.exit("A client with that name already exists.")
+        free = [i for i in range(2, 255) if i not in used_ips()]
+        if not free:
+            sys.exit("No free addresses.")
+        ip = free[0]
+        priv = awg("genkey"); pub = awg("pubkey", inp=priv + "\n"); psk = awg("genpsk")
+        text = render(priv, ip, e).replace("PublicKey =", f"PresharedKey = {psk}\nPublicKey =", 1)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        with open(CONF, "a") as f:
+            f.write(f"\n# client: {name}\n[Peer]\nPublicKey = {pub}\nPresharedKey = {psk}\nAllowedIPs = {e['WG_NET']}.{ip}/32\n")
+        if live():
+            pf = f"/run/wg-psk-{os.getpid()}"
+            fd = os.open(pf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(psk + "\n")
+            try:
+                awg("set", "wg0", "peer", pub, "preshared-key", pf, "allowed-ips", f"{e['WG_NET']}.{ip}/32")
+            finally:
+                os.unlink(pf)
+        sys.stdout.write(text)
+    elif cmd == "remove" and NAME_RE.match(name):
+        path = f"{CLIENTS}/{name}.conf"
+        if not os.path.exists(path):
+            sys.exit("No such client.")
+        s = open(CONF).read()
+        blocks = re.split(r"(?m)^(?=# client: )", s)
+        keep, pub = [], None
+        for b in blocks:
+            if b.startswith(f"# client: {name}\n"):
+                pub = re.search(r"PublicKey = (\S+)", b).group(1)
+            else:
+                keep.append(b)
+        open(CONF, "w").write("".join(keep))
+        if pub and live():
+            awg("set", "wg0", "peer", pub, "remove")
+        os.unlink(path)
+        print("Removed.")
+    else:
+        sys.exit(__doc__)
+
+main()
+WG_CLIENT_EOF
+    chmod 755 /usr/local/bin/wg-client
+    cat > /etc/systemd/system/ws-wg.service << 'EOF'
+[Unit]
+Description=WireGuard server (wg0) managed by the VPN panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/wg-quick up wg0
+ExecStop=/usr/bin/wg-quick down wg0
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable ws-wg >/dev/null 2>&1
+    systemctl restart ws-wg
+    sleep 1
+    if systemctl is-active --quiet ws-wg && wg show wg0 >/dev/null 2>&1; then
+        WG_OK=1
+        echo -e "  Ready. Create a client profile with: wg-client add NAME  (or in the panel: WireGuard Manager)"
+    else
+        echo -e "${RED}  WireGuard did not start (check: journalctl -u ws-wg).${NC}"
+    fi
+else
+    echo -e "${RED}  WireGuard tools could not be installed. Everything else is installed; re-run the installer to retry.${NC}"
+fi
+
+# open the UDP ports of the new protocols when ufw is active (the cloud firewall of your VPS provider may need them too)
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+    ufw allow "${AWG_PORT}/udp" >/dev/null 2>&1
+    ufw allow "${WG_PORT}/udp" >/dev/null 2>&1
+    ufw allow "${UDPC_LISTEN}/udp" >/dev/null 2>&1
+    ufw allow "${UDPC_RANGE/-/:}/udp" >/dev/null 2>&1
+fi
+
+# ---------- automatic reboot every 48 hours (every service starts again at boot) ----------
+cat > /usr/local/bin/ws-autoreboot << 'AR_EOF'
+#!/bin/bash
+# usage: ws-autoreboot on|off|status  - reboots the server 48 hours after each boot - Script by Coldplay
+case "$1" in
+on)
+    mkdir -p /etc/sshws; rm -f /etc/sshws/autoreboot.off
+    systemctl enable --now ws-autoreboot.timer >/dev/null 2>&1 && echo "Auto reboot every 48 hours: ON" ;;
+off)
+    mkdir -p /etc/sshws; touch /etc/sshws/autoreboot.off
+    systemctl disable --now ws-autoreboot.timer >/dev/null 2>&1; echo "Auto reboot: OFF" ;;
+*)
+    if systemctl is-enabled --quiet ws-autoreboot.timer 2>/dev/null; then echo "Auto reboot every 48 hours: ON"; else echo "Auto reboot: OFF"; fi ;;
+esac
+AR_EOF
+chmod 755 /usr/local/bin/ws-autoreboot
+cat > /etc/systemd/system/ws-autoreboot.service << 'EOF'
+[Unit]
+Description=Scheduled reboot (VPN Manager)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl reboot
+EOF
+cat > /etc/systemd/system/ws-autoreboot.timer << 'EOF'
+[Unit]
+Description=Reboot 48 hours after boot (VPN Manager)
+
+[Timer]
+OnBootSec=48h
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload
+if [[ ! -f /etc/sshws/autoreboot.off ]]; then
+    systemctl enable ws-autoreboot.timer >/dev/null 2>&1
+    systemctl start ws-autoreboot.timer >/dev/null 2>&1
 fi
 
 # "menu" shortcut, unless another script already owns that name
@@ -6694,6 +8181,28 @@ if [[ $SDNS_OK == 1 ]]; then
 else
     echo -e " SlowDNS       : ${RED}not installed${NC} (see /tmp/dnstt-build.log, re-run the installer)"
 fi
+if [[ $UDPC_OK == 1 ]]; then
+    echo -e " UDP Custom    : ${WHITE}ready${NC} (app settings: udpcustom-info)"
+else
+    echo -e " UDP Custom    : ${RED}not installed${NC} (see /tmp/udpcustom-build.log, re-run the installer)"
+fi
+if [[ $AWG_OK == 1 ]]; then
+    echo -e " AmneziaWG     : ${WHITE}ready${NC} (UDP ${AWG_PORT}; create profiles: awg-client add NAME)"
+else
+    echo -e " AmneziaWG     : ${RED}not installed${NC} (see /tmp/awg-build.log, re-run the installer)"
+fi
+if [[ $SS_OK == 1 ]]; then
+    echo -e " Slipstream    : ${WHITE}ready${NC} (set the tunnel domain: panel > Slipstream Manager; app settings: slipstream-info)"
+else
+    echo -e " Slipstream    : ${RED}not installed${NC} (see /tmp/slipstream-build.log, re-run the installer)"
+fi
+if [[ $WG_OK == 1 ]]; then
+    echo -e " WireGuard     : ${WHITE}ready${NC} (UDP ${WG_PORT}; create profiles: wg-client add NAME or panel > WireGuard Manager)"
+else
+    echo -e " WireGuard     : ${RED}not installed${NC} (re-run the installer)"
+fi
+echo -e " Auto reboot   : ${WHITE}every 48 hours${NC} (turn off: ws-autoreboot off, or menu option 17)"
+echo -e " Ports / NS    : ${WHITE}panel > Settings, or menu option 14${NC}"
 if [[ $OVPN_OK == 1 ]]; then
     echo -e " OpenVPN       : ${WHITE}ready${NC} (ports and methods: panel > OpenVPN Manager)"
 else
@@ -6709,7 +8218,7 @@ if [[ $PANEL_OK == 1 ]]; then
     [[ -z $PANEL_HOST ]] && PANEL_HOST=$(hostname -I | awk '{print $1}')
     echo
     echo -e "${CYAN}==============================================${NC}"
-    echo -e "${WHITE}  SSH Manager panel${NC}  ${RED}by Coldplay${NC}"
+    echo -e "${WHITE}  VPN Manager panel${NC}  ${RED}by Coldplay${NC}"
     echo -e "${CYAN}==============================================${NC}"
     echo -e " URL      : ${WHITE}https://${PANEL_HOST}:${PANEL_PORT}/${PANEL_PATH}/${NC}"
     echo -e " Username : ${WHITE}${PANEL_USER}${NC}"
