@@ -7883,6 +7883,8 @@ fi
 echo -e "${YELLOW}[17/18] Installing Slipstream (QUIC over DNS)...${NC}"
 SS_OK=0
 SS_COMMIT=7de506b222c83ae97a19a618e33fe26899af1bd5
+# remove lines an earlier run of the Rust installer left in shell startup files (they pointed at a deleted temp folder)
+sed -i -E '\|/var/tmp/tmp\.[A-Za-z0-9]+/cargo/env|d' /root/.bashrc /root/.profile /root/.bash_profile /root/.zshenv /root/.zprofile 2>/dev/null
 if [[ ! -x /usr/local/bin/slipstream-server ]]; then
     apt-get install -y --no-install-recommends git ca-certificates curl build-essential cmake pkg-config libssl-dev perl >/dev/null 2>&1
     ss_tmp=$(mktemp -d -p /var/tmp)
@@ -7890,7 +7892,7 @@ if [[ ! -x /usr/local/bin/slipstream-server ]]; then
         cd "$ss_tmp" || exit 1
         export HOME=/root CARGO_HOME="$ss_tmp/cargo" RUSTUP_HOME="$ss_tmp/rustup"
         curl -fsSL -m 120 https://sh.rustup.rs -o rustup.sh || exit 1
-        sh rustup.sh -y --profile minimal --default-toolchain stable >/dev/null 2>&1 || exit 1
+        sh rustup.sh -y --no-modify-path --profile minimal --default-toolchain stable >/dev/null 2>&1 || exit 1
         export PATH="$CARGO_HOME/bin:$PATH"
         git clone -q https://github.com/Mygod/slipstream-rust.git src || exit 1
         cd src && git checkout -q "$SS_COMMIT" && git submodule update --init --recursive -q || exit 1
