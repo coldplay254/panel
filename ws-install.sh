@@ -51,8 +51,8 @@ if [[ -d /etc/wireguard ]]; then
     cp -a /etc/wireguard "$backup/" || exit 1
 fi
 units=(ws-panel ws-xray ws-proxy ws-tls ws-connlimit ws-limit torrent-block udpgw ws-ovpn-udp ws-ovpn-tcp ws-ovpn-relay ws-ovpn-tls ws-ovpn-nat ws-slowdns ws-udpcustom ws-awg ws-wg ws-slipstream)
-systemctl disable --now ws-autoreboot.timer >/dev/null 2>&1
-rm -f /etc/systemd/system/ws-autoreboot.timer /etc/systemd/system/ws-autoreboot.service
+systemctl disable --now ws-autoreboot.timer torrent-block-watch.timer >/dev/null 2>&1
+rm -f /etc/systemd/system/ws-autoreboot.timer /etc/systemd/system/ws-autoreboot.service /etc/systemd/system/torrent-block-watch.timer /etc/systemd/system/torrent-block-watch.service
 for unit in "${units[@]}"; do
     [[ -f /etc/systemd/system/$unit.service ]] || continue
     systemctl stop "$unit.service" || { echo "Could not stop $unit; uninstall incomplete."; exit 1; }
@@ -802,26 +802,40 @@ systemctl restart ws-connlimit
 # ---------- torrent blocking ----------
 cat > /usr/local/bin/torrent-block << 'TORRENT_EOF'
 #!/bin/bash
-# Torrent and abuse blocking for SSH tunnel users - Script by Coldplay
+# Torrent and abuse blocking for VPN / SSH tunnel users - Script by Coldplay
 #
 #   torrent-block apply     build (or rebuild) the rules
 #   torrent-block clear     remove all of them
 #   torrent-block status    show whether they are active
+#   torrent-block watch     re-apply when the rules were wiped (used by the 5-minute timer)
 #
-# Based on https://github.com/090ebier/torrent-blocking-script, reviewed and
-# changed so that:
-#   - it is safe to re-run: no duplicate rules, older copies are removed first
-#   - the rules go at the TOP of the chains, so an early "ACCEPT established"
-#     rule (ufw, cloud images) cannot skip them
-#   - outbound blocks only affect user accounts (uid 1000-65534), never the
-#     server's own services (DNS, apt, certbot)
-#   - it does not download or run any other script and does not need
-#     iptables-persistent (torrent-block.service re-applies it at every boot)
+# Layers (a client has to get past all of them):
+#   1. ports        : the usual BitTorrent / tracker ports, in and out
+#   2. payload      : BitTorrent handshake, DHT, UDP-tracker and HTTP-tracker signatures, magnet links
+#   3. names        : tracker / DHT bootstrap / torrent-site names in DNS lookups, TLS SNI and HTTP Host
+#   4. connections  : VPN clients are capped in concurrent TCP connections (a swarm needs hundreds)
+#   5. Xray         : the panel's Xray config blocks the bittorrent protocol, torrent domains and ports
+# Payload checks only look at the first ~3 KB of each connection (connbytes), so normal traffic is not scanned:
+# this keeps CPU use low on small servers.
+# Settings (optional): /etc/sshws/torrent.conf  ->  CONNLIMIT=400   (0 turns the connection cap off)
 
 USERS=1000-65534
 RESOLV=${RESOLV_CONF:-/etc/resolv.conf}
+[[ -f /etc/sshws/torrent.conf ]] && . /etc/sshws/torrent.conf
+CONNLIMIT=${CONNLIMIT:-400}
 
-STRINGS=("BitTorrent" "BitTorrent protocol" "peer_id=" ".torrent" "torrent" "announce" "info_hash" "get_peers" "announce_peer" "find_node")
+# BitTorrent peer wire, trackers, DHT, magnet, local peer discovery, common clients
+PAYLOAD=("BitTorrent protocol" "BitTorrent" "peer_id=" "info_hash" "get_peers" "announce_peer" "find_node"
+         "d1:ad2:id20:" "d1:rd2:id20:" "/announce" "/scrape" "BT-SEARCH" "magnet:?xt=urn:btih" "x-bittorrent"
+         "libtorrent" "uTorrent" "qBittorrent" "BitComet" "WebTorrent" "Transmission/" ".torrent")
+# 8-byte UDP tracker "connect" magic (0x41727101980)
+HEXPAYLOAD=("|0000041727101980|")
+# single-label words so they also match DNS names (stored as length-prefixed labels)
+NAMES=("torrent" "bittorrent" "transmissionbt" "utorrent" "opentrackr" "openbittorrent" "publicbt" "demonii" "leechers-paradise"
+       "coppersurfer" "thepiratebay" "1337x" "rarbg" "torrentgalaxy" "limetorrents" "kickasstorrents" "eztv" "rutracker"
+       "torlock" "magnetdl" "tamilrockers" "isohunt" "zooqle" "nyaa" "btdig")
+BTPORTS_RANGE=6881:6999
+BTPORTS_SINGLE=(6969 51413 2710 1337 6771 6670 9091 8999)
 SMTP_PORTS=(25 465 587)
 BLOCK4=(10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24
         192.88.99.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24
@@ -829,48 +843,71 @@ BLOCK4=(10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0
         114.208.187.0/24 216.218.185.0/24 206.191.152.0/24 45.14.174.0/24
         195.137.167.0/24 103.58.50.0/24 25.0.0.0/19)
 BLOCK6=(fc00::/7 fe80::/10 ff00::/8)
-CHAINS=(TORRENT_CHAIN_INPUT TORRENT_CHAIN_OUTPUT TORRENT_CHAIN_FORWARD abuse-defender)
+CHAINS=(TORRENT_CHAIN_INPUT TORRENT_CHAIN_OUTPUT TORRENT_CHAIN_FORWARD TORRENT_DPI abuse-defender)
 
 remove_rules() {   # remove_rules <iptables|ip6tables>
     local ipt=$1 c
-    # jumps: the scoped form used here and the plain form of the original script
     while "$ipt" -D INPUT -j TORRENT_CHAIN_INPUT 2>/dev/null; do :; done
     while "$ipt" -D FORWARD -j TORRENT_CHAIN_FORWARD 2>/dev/null; do :; done
     while "$ipt" -D OUTPUT -j TORRENT_CHAIN_OUTPUT 2>/dev/null; do :; done
     while "$ipt" -D OUTPUT -j abuse-defender 2>/dev/null; do :; done
     while "$ipt" -D OUTPUT -m owner --uid-owner "$USERS" -j TORRENT_CHAIN_OUTPUT 2>/dev/null; do :; done
     while "$ipt" -D OUTPUT -m owner --uid-owner "$USERS" -j abuse-defender 2>/dev/null; do :; done
-    for c in "${CHAINS[@]}"; do
-        "$ipt" -F "$c" 2>/dev/null
-        "$ipt" -X "$c" 2>/dev/null
-    done
+    for c in "${CHAINS[@]}"; do "$ipt" -F "$c" 2>/dev/null; done
+    for c in "${CHAINS[@]}"; do "$ipt" -X "$c" 2>/dev/null; done
 }
 
 build() {   # build <iptables|ip6tables> <4|6>
-    local ipt=$1 ver=$2 c s p ns cidr
+    local ipt=$1 ver=$2 c s p ns cidr mask lim icase="" cb=()
     command -v "$ipt" >/dev/null 2>&1 || return 0
     remove_rules "$ipt"
     for c in "${CHAINS[@]}"; do
         "$ipt" -N "$c" 2>/dev/null || return 1
     done
 
-    # inbound: the classic BitTorrent ports
-    for p in tcp udp; do
-        "$ipt" -A TORRENT_CHAIN_INPUT -p "$p" --dport 6881:6889 -j DROP || return 1
+    # does this kernel have case-insensitive string matching / connbytes?
+    "$ipt" -A TORRENT_DPI -m string --algo bm --string x --icase -j RETURN 2>/dev/null && icase="--icase"
+    "$ipt" -F TORRENT_DPI
+    if "$ipt" -A TORRENT_DPI -m connbytes --connbytes 0:3000 --connbytes-dir both --connbytes-mode bytes -j RETURN 2>/dev/null; then
+        cb=(-m connbytes --connbytes 0:3000 --connbytes-dir both --connbytes-mode bytes)
+    fi
+    "$ipt" -F TORRENT_DPI
+
+    # layer 2 + 3: payload and names, only for the start of each connection
+    for s in "${PAYLOAD[@]}" "${NAMES[@]}"; do
+        "$ipt" -A TORRENT_DPI -m string --algo bm $icase --string "$s" -j DROP 2>/dev/null || return 3
+    done
+    for s in "${HEXPAYLOAD[@]}"; do
+        "$ipt" -A TORRENT_DPI -p udp -m string --algo bm --hex-string "$s" -j DROP 2>/dev/null || return 3
     done
 
-    # outbound (only user accounts reach this chain, see the jump below)
-    for s in "${STRINGS[@]}"; do
-        "$ipt" -A TORRENT_CHAIN_OUTPUT -m string --algo bm --string "$s" -j DROP 2>/dev/null || return 3
-        "$ipt" -A TORRENT_CHAIN_FORWARD -m string --algo bm --string "$s" -j DROP 2>/dev/null || return 3
-    done
+    # layer 1: ports (inbound)
     for p in tcp udp; do
-        "$ipt" -A TORRENT_CHAIN_OUTPUT -p "$p" --dport 6881:6889 -j DROP || return 1
+        "$ipt" -A TORRENT_CHAIN_INPUT -p "$p" --dport "$BTPORTS_RANGE" -j DROP || return 1
+        for s in "${BTPORTS_SINGLE[@]}"; do
+            "$ipt" -A TORRENT_CHAIN_INPUT -p "$p" --dport "$s" -j DROP || return 1
+        done
     done
-    for p in "${SMTP_PORTS[@]}"; do
-        "$ipt" -A TORRENT_CHAIN_OUTPUT -p tcp --dport "$p" -j DROP || return 1
-        "$ipt" -A TORRENT_CHAIN_FORWARD -p tcp --dport "$p" -j DROP || return 1
+    # layer 1: ports (what users and VPN clients send out)
+    for c in TORRENT_CHAIN_OUTPUT TORRENT_CHAIN_FORWARD; do
+        for p in tcp udp; do
+            "$ipt" -A "$c" -p "$p" --dport "$BTPORTS_RANGE" -j DROP || return 1
+            for s in "${BTPORTS_SINGLE[@]}"; do
+                "$ipt" -A "$c" -p "$p" --dport "$s" -j DROP || return 1
+            done
+        done
+        for p in "${SMTP_PORTS[@]}"; do
+            "$ipt" -A "$c" -p tcp --dport "$p" -j DROP || return 1
+        done
+        # layers 2 + 3
+        "$ipt" -A "$c" "${cb[@]}" -j TORRENT_DPI || return 1
     done
+
+    # layer 4: cap concurrent TCP connections of each VPN client
+    if (( CONNLIMIT > 0 )); then
+        mask=32; [[ $ver == 6 ]] && mask=128
+        "$ipt" -I TORRENT_CHAIN_FORWARD 1 -p tcp --syn -m connlimit --connlimit-above "$CONNLIMIT" --connlimit-mask "$mask" -j DROP 2>/dev/null
+    fi
 
     # private / reserved ranges: DNS to the server's own resolvers stays open
     for ns in $(awk '/^nameserver[ \t]/ {print $2}' "$RESOLV" 2>/dev/null); do
@@ -910,6 +947,9 @@ apply() {
     fi
     modprobe xt_string 2>/dev/null
     modprobe xt_owner 2>/dev/null
+    modprobe xt_connbytes 2>/dev/null
+    modprobe xt_connlimit 2>/dev/null
+    sysctl -qw net.netfilter.nf_conntrack_acct=1 2>/dev/null   # connbytes needs byte counters
     local rc
     build iptables 4
     rc=$?
@@ -932,7 +972,7 @@ apply() {
 
 status() {
     if iptables -C OUTPUT -m owner --uid-owner "$USERS" -j TORRENT_CHAIN_OUTPUT 2>/dev/null; then
-        echo "torrent blocking: active ($(iptables -S TORRENT_CHAIN_OUTPUT 2>/dev/null | grep -c -- '-j DROP') drop rules)"
+        echo "torrent blocking: active ($(iptables -S TORRENT_DPI 2>/dev/null | grep -c -- '-j DROP') signature rules, $(iptables -S TORRENT_CHAIN_OUTPUT 2>/dev/null | grep -c -- '-j DROP') port rules)"
         return 0
     fi
     echo "torrent blocking: off"
@@ -943,7 +983,8 @@ case ${1:-apply} in
     apply)  apply ;;
     clear)  clear_all ;;
     status) status ;;
-    *) echo "usage: torrent-block apply|clear|status"; exit 1 ;;
+    watch)  systemctl is-enabled --quiet torrent-block 2>/dev/null && ! status >/dev/null 2>&1 && apply ;;
+    *) echo "usage: torrent-block apply|clear|status|watch"; exit 1 ;;
 esac
 TORRENT_EOF
 chmod 755 /usr/local/bin/torrent-block
@@ -962,8 +1003,29 @@ ExecStop=/usr/local/bin/torrent-block clear
 [Install]
 WantedBy=multi-user.target
 EOF
+cat > /etc/systemd/system/torrent-block-watch.service << 'EOF'
+[Unit]
+Description=Re-apply torrent blocking if its rules were removed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/torrent-block watch
+EOF
+cat > /etc/systemd/system/torrent-block-watch.timer << 'EOF'
+[Unit]
+Description=Check torrent blocking every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
+EOF
 systemctl daemon-reload
 systemctl enable torrent-block >/dev/null 2>&1
+systemctl enable --now torrent-block-watch.timer >/dev/null 2>&1
 systemctl restart torrent-block || echo -e "${YELLOW}Torrent blocking could not be enabled on this server (run: torrent-block apply).${NC}"
 
 # rpcbind is not needed here and is often abused for DDoS amplification
@@ -2219,7 +2281,7 @@ def xray_inbound_obj(ib, users):
         stream["tlsSettings"] = tls
     return {"tag": f"in-{ib['id']}", "listen": "0.0.0.0", "port": ib["port"], "protocol": p,
             "settings": settings, "streamSettings": stream,
-            "sniffing": {"enabled": True, "destOverride": ["http", "tls"]}}
+            "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"]}}
 
 
 def xray_build(store):
@@ -2249,7 +2311,11 @@ def xray_build(store):
         "outbounds": [{"protocol": "freedom", "tag": "direct"}, {"protocol": "blackhole", "tag": "blocked"}],
         "routing": {"rules": [
             {"type": "field", "inboundTag": ["api"], "outboundTag": "api"},
-            {"type": "field", "protocol": ["bittorrent"], "outboundTag": "blocked"}]},
+            {"type": "field", "protocol": ["bittorrent"], "outboundTag": "blocked"},
+            {"type": "field", "domain": ["keyword:torrent", "keyword:tracker.", "keyword:transmissionbt", "keyword:opentrackr", "keyword:thepiratebay",
+                                          "keyword:1337x", "keyword:rarbg", "keyword:nyaa.si", "keyword:eztv", "keyword:rutracker"],
+             "outboundTag": "blocked"},
+            {"type": "field", "network": "tcp,udp", "port": "6881-6999,6969,51413,2710,1337,6771", "outboundTag": "blocked"}]},
     }
     return json.dumps(cfg, indent=1, sort_keys=True), eff
 
@@ -7436,11 +7502,31 @@ fi
 GO_BIN=""
 ensure_modern_go() {
     if [[ -x /usr/local/go-ws/bin/go ]]; then GO_BIN=/usr/local/go-ws/bin/go; return 0; fi
-    local arch ver
+    local arch names=() n url ok=0
     case $(uname -m) in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) return 1 ;; esac
-    ver=$(curl -fsS -m 20 'https://go.dev/VERSION?m=text' 2>/dev/null | head -1)
-    [[ $ver =~ ^go[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || return 1
-    curl -fsSL -m 600 "https://go.dev/dl/${ver}.linux-${arch}.tar.gz" -o /var/tmp/go-ws.tgz || return 1
+    # newest stable release that really has a Linux archive for this CPU (go.dev publishes the list as JSON)
+    n=$(curl -fsSL -m 30 'https://go.dev/dl/?mode=json' 2>/dev/null | python3 -c '
+import json, sys
+arch = sys.argv[1]
+try:
+    for rel in json.load(sys.stdin):
+        if not rel.get("stable"):
+            continue
+        for f in rel.get("files", []):
+            if f.get("os") == "linux" and f.get("arch") == arch and f.get("kind") == "archive":
+                print(f["filename"]); sys.exit(0)
+except Exception:
+    pass' "$arch" 2>/dev/null)
+    [[ $n =~ ^go[0-9.]+\.linux-${arch}\.tar\.gz$ ]] && names+=("$n")
+    names+=("go1.25.5.linux-${arch}.tar.gz" "go1.25.0.linux-${arch}.tar.gz")
+    rm -f /var/tmp/go-ws.tgz
+    for n in "${names[@]}"; do
+        for url in "https://go.dev/dl/$n" "https://dl.google.com/go/$n" "https://golang.google.cn/dl/$n"; do
+            if curl -fsSL -m 900 "$url" -o /var/tmp/go-ws.tgz 2>/dev/null && tar -tzf /var/tmp/go-ws.tgz >/dev/null 2>&1; then ok=1; break 2; fi
+            rm -f /var/tmp/go-ws.tgz
+        done
+    done
+    (( ok )) || { echo "  Could not download a Go toolchain (tried ${names[*]})." >&2; return 1; }
     rm -rf /usr/local/go-ws.new && mkdir -p /usr/local/go-ws.new || return 1
     tar -xzf /var/tmp/go-ws.tgz -C /usr/local/go-ws.new --strip-components=1 || { rm -rf /usr/local/go-ws.new /var/tmp/go-ws.tgz; return 1; }
     rm -rf /usr/local/go-ws && mv /usr/local/go-ws.new /usr/local/go-ws
