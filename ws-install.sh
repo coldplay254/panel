@@ -2330,6 +2330,7 @@ def xray_build(store):
     inbounds = [{"tag": "api", "listen": "127.0.0.1", "port": XRAY_API_PORT, "protocol": "dokodemo-door",
                  "settings": {"address": "127.0.0.1"}}]
     eff = {}
+    restricted = []           # inbounds that may only reach the SSH port of this server (SSH over XHTTP)
     for ib in store["inbounds"]:
         if not ib.get("enabled", True):
             continue
@@ -2340,6 +2341,9 @@ def xray_build(store):
         base_settings = {k: v for k, v in obj["settings"].items() if k != "clients"}
         base = dict(obj)
         base["settings"] = base_settings
+        base["_ssh_only"] = int(SSH_PORT) if ib.get("ssh_only") else 0     # routing change: makes Xray restart
+        if ib.get("ssh_only"):
+            restricted.append(obj["tag"])
         eff[obj["tag"]] = {"base": json.dumps(base, sort_keys=True), "users": {c["email"] for c in users}}
         inbounds.append(obj)
     cfg = {
@@ -2352,6 +2356,9 @@ def xray_build(store):
         "outbounds": [{"protocol": "freedom", "tag": "direct"}, {"protocol": "blackhole", "tag": "blocked"}],
         "routing": {"rules": [
             {"type": "field", "inboundTag": ["api"], "outboundTag": "api"},
+            *[r for tag in restricted for r in (
+                {"type": "field", "inboundTag": [tag], "ip": ["127.0.0.1"], "network": "tcp", "port": str(SSH_PORT), "outboundTag": "direct"},
+                {"type": "field", "inboundTag": [tag], "outboundTag": "blocked"})],
             {"type": "field", "protocol": ["bittorrent"], "outboundTag": "blocked"},
             {"type": "field", "domain": ["keyword:torrent", "keyword:tracker.", "keyword:transmissionbt", "keyword:opentrackr", "keyword:thepiratebay",
                                           "keyword:1337x", "keyword:rarbg", "keyword:nyaa.si", "keyword:eztv", "keyword:rutracker"],
@@ -2503,7 +2510,7 @@ def xray_links(ib, c, host):
 def xray_overview():
     out = {"ok": True, "installed": xray_installed(), "installing": XINSTALL["running"],
            "install_log": XINSTALL["log"][-30:], "cert": os.path.exists(PEM_FILE),
-           "host": panel_info()["host"], "ss_methods": list(SS_METHODS)}
+           "host": panel_info()["host"], "ss_methods": list(SS_METHODS), "ssh_port": SSH_PORT}
     if not out["installed"]:
         return out
     out["version"] = xray_version()
@@ -2548,7 +2555,7 @@ def xray_overview():
             "protocol": ib["protocol"], "network": ib["network"], "security": ib["security"],
             "host": ib["host"], "path": ib["path"], "service": ib["service"], "method": ib["method"],
             "cert_file": ib.get("cert_file") or tls_defaults()["cert"], "key_file": ib.get("key_file") or tls_defaults()["key"], "sni": ib.get("sni", ""),
-            "external_proxy_on": bool(ib.get("external_proxy_on")), "external_proxy": ib.get("external_proxy") or [],
+            "external_proxy_on": bool(ib.get("external_proxy_on")), "external_proxy": ib.get("external_proxy") or [], "ssh_only": bool(ib.get("ssh_only")),
             "up": iu["up"], "down": iu["down"], "all": iu["all_up"] + iu["all_down"],
             "counts": n, "clients": cl,
         })
@@ -2628,10 +2635,11 @@ def xray_fields(body, ib=None):
         ext.append({"dest": dest, "port": eport, "tls": etls, "remark": eremark})
     if ep_on and not ext:
         raise ApiError("Add at least one external proxy, or turn it off")
+    ssh_only = bool(body.get("ssh_only", (ib or {}).get("ssh_only", False)))
     return {"remark": remark, "protocol": protocol, "port": port, "network": network, "security": security,
             "host": host, "path": path, "service": service, "method": method,
             "cert_file": cert_file, "key_file": key_file, "sni": sni,
-            "external_proxy_on": ep_on, "external_proxy": ext}
+            "external_proxy_on": ep_on, "external_proxy": ext, "ssh_only": ssh_only}
 
 
 def xray_check_port(store, port, self_id=None):
@@ -5821,6 +5829,11 @@ async function pageXray(root) {
     drawExt();
     const extField = field('External proxy', h('div', null, h('div', { class: 'input-row', style: 'align-items:center;margin-bottom:8px' }, extSwitch, extAdd), extList),
       'Client links use these addresses and ports instead of this server\'s (for example a CDN or a fronting IP). TLS: Same keeps the inbound setting.');
+    const sshOnly = { on: !!f.ssh_only };
+    const sshOnlySwitch = h('button', { class: 'switch' + (sshOnly.on ? ' on' : ''), type: 'button', 'aria-label': 'SSH only' });
+    sshOnlySwitch.addEventListener('click', () => { sshOnly.on = !sshOnly.on; sshOnlySwitch.classList.toggle('on', sshOnly.on); });
+    const sshOnlyField = field('SSH only (SSH over XHTTP)', sshOnlySwitch,
+      'Clients of this inbound can only reach the SSH port of this server (127.0.0.1:' + (d.ssh_port || 22) + '). Use it for the app\'s SSH over XHTTP mode.');
     const custom = idInput(f.client_id || '');
     const customField = field('Initial client UUID / custom ID', custom.row, 'VLESS only. Blank generates a random UUID.');
     const fPath = field('Path', path), fSvc = field('gRPC service name', service), fMethod = field('Cipher', method);
@@ -5845,12 +5858,12 @@ async function pageXray(root) {
       h('div', { class: 'grid-2' }, field('Protocol', proto, edit ? 'The protocol cannot change after creation.' : ''),
         field('Port', h('div', { class: 'input-row' }, port, h('button', { class: 'btn', type: 'button', onclick: () => { port.value = String(randPort()); } }, 'Random')))),
       h('div', { class: 'grid-2' }, field('Transport', net), field('Security', sec)),
-      imported ? h('p',{class:'hint',text:'Original remote address: '+imported.source+' (local inbound uses this VPS address)'}) : null, customField, fMethod, field('Transport Host', host, 'Optional transport host; also used as fallback SNI.'), fPath, fSvc, tlsFields, extField, err);
+      imported ? h('p',{class:'hint',text:'Original remote address: '+imported.source+' (local inbound uses this VPS address)'}) : null, customField, fMethod, field('Transport Host', host, 'Optional transport host; also used as fallback SNI.'), fPath, fSvc, tlsFields, extField, sshOnlyField, err);
     openModal(edit ? `Edit ${f.remark}` : 'Add inbound', body, [closeBtn('Cancel'), btn(edit ? 'Save changes' : 'Create inbound', 'btn-primary', async (close, b) => {
       err.textContent = '';
       b.disabled = true;
       try {
-        const payload = { remark: remark.value, protocol: proto.value, port: Number(port.value), network: net.value, security: sec.value, host: host.value, path: path.value, service: service.value, method: method.value, cert_file: certFile.value, key_file: keyFile.value, sni: sni.value, external_proxy_on: ext.on, external_proxy: ext.rows, client_id: !edit && proto.value === "vless" ? custom.input.value : "" };
+        const payload = { remark: remark.value, protocol: proto.value, port: Number(port.value), network: net.value, security: sec.value, host: host.value, path: path.value, service: service.value, method: method.value, cert_file: certFile.value, key_file: keyFile.value, sni: sni.value, external_proxy_on: ext.on, external_proxy: ext.rows, ssh_only: sshOnly.on, client_id: !edit && proto.value === "vless" ? custom.input.value : "" };
         await api(edit ? `/xray/inbounds/${ib.id}/update` : '/xray/inbounds', { method: 'POST', body: payload });
         close();
         toast(edit ? 'Inbound updated' : 'Inbound created', 'good');
