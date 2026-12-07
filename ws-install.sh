@@ -2353,11 +2353,14 @@ def xray_build(store):
         "policy": {"levels": {"0": {"statsUserUplink": True, "statsUserDownlink": True}},
                    "system": {"statsInboundUplink": True, "statsInboundDownlink": True}},
         "inbounds": inbounds,
-        "outbounds": [{"protocol": "freedom", "tag": "direct"}, {"protocol": "blackhole", "tag": "blocked"}],
+        "outbounds": [{"protocol": "freedom", "tag": "direct"}, {"protocol": "blackhole", "tag": "blocked"}] + (
+            # current Xray blocks loopback and private targets in every freedom outbound; this one may reach only the SSH port
+            [{"protocol": "freedom", "tag": "ssh-local", "settings": {"finalRules": [
+                {"action": "allow", "network": "tcp", "ip": ["127.0.0.1"], "port": str(SSH_PORT)}]}}] if restricted else []),
         "routing": {"rules": [
             {"type": "field", "inboundTag": ["api"], "outboundTag": "api"},
             *[r for tag in restricted for r in (
-                {"type": "field", "inboundTag": [tag], "ip": ["127.0.0.1"], "network": "tcp", "port": str(SSH_PORT), "outboundTag": "direct"},
+                {"type": "field", "inboundTag": [tag], "ip": ["127.0.0.1"], "network": "tcp", "port": str(SSH_PORT), "outboundTag": "ssh-local"},
                 {"type": "field", "inboundTag": [tag], "outboundTag": "blocked"})],
             {"type": "field", "protocol": ["bittorrent"], "outboundTag": "blocked"},
             {"type": "field", "domain": ["keyword:torrent", "keyword:tracker.", "keyword:transmissionbt", "keyword:opentrackr", "keyword:thepiratebay",
