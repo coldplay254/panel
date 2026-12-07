@@ -4989,7 +4989,6 @@ tbody tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent
 .proto .pstat { margin-top: 6px; }
 .proto .pstat.on { color: var(--good); }
 .tabbar { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
-.ssh-port-tab { font-weight: 700; padding: 12px 22px; border: 2px solid var(--accent); }
 .port-row { display: grid; grid-template-columns: 1fr 160px; gap: 16px; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--border); }
 .port-label { display: flex; gap: 10px; align-items: flex-start; }
 .port-name { font-weight: 600; }
@@ -5905,30 +5904,19 @@ async function pageXray(root) {
   state.timers.push(setInterval(() => load().catch(() => {}), 4000));
 }
 
-/* ------------------------------------------------------------------ SSH manager (accounts + ports) */
+/* ------------------------------------------------------------------ SSH manager (ports and accounts on one screen) */
 
 async function pageSsh(root) {
-  let tab = state.sshTab || 'accounts';
-  const body = h('div');
-  const tabs = [['accounts', 'Accounts'], ['ports', 'SSH Port Settings']];
-  const show = () => {
-    stopTimers();
-    body.replaceChildren(h('div', { class: 'center-load' }, h('span', { class: 'spinner' })));
-    Promise.resolve(tab === 'ports' ? pagePorts(body) : pageUsers(body)).catch((e) => {
-      if (e.message !== 'Session ended') toast(e.message, 'bad');
-    });
-  };
-  const chips = tabs.map(([k, label]) => {
-    const c = h('button', { class: 'chip' + (k === 'ports' ? ' ssh-port-tab' : '') + (k === tab ? ' active' : ''), type: 'button', text: label });
-    c.addEventListener('click', () => {
-      tab = k; state.sshTab = k;
-      chips.forEach((x, i) => x.classList.toggle('active', tabs[i][0] === k));
-      show();
-    });
-    return c;
-  });
-  root.replaceChildren(h('div', { class: 'tabbar' }, ...chips), body);
-  show();
+  stopTimers();
+  const spinner = () => h('div', { class: 'center-load' }, h('span', { class: 'spinner' }));
+  const portsBody = h('div', null, spinner());
+  const usersBody = h('div', null, spinner());
+  root.replaceChildren(
+    h('h3', { text: 'Ports', style: 'margin:0 0 12px' }), portsBody,
+    h('h3', { text: 'Accounts', style: 'margin:28px 0 12px' }), usersBody);
+  const failed = (e) => { if (e.message !== 'Session ended') toast(e.message, 'bad'); };
+  Promise.resolve(pagePorts(portsBody)).catch(failed);
+  Promise.resolve(pageUsers(usersBody)).catch(failed);
 }
 
 async function pagePorts(root) {
