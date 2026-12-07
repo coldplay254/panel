@@ -5909,7 +5909,7 @@ async function pageXray(root) {
     h('div', { class: 'toolbar section-gap' },
       h('button', { class: 'btn btn-primary', type: 'button', onclick: () => inboundModal(null) }, icon('plus'), 'Add inbound'),
       h('div', { class: 'search' }, icon('search'), search), h('div', { class: 'grow' }),
-      h('span', { class: 'pill' }, 'Xray ', h('b', { text: (d.version || '').replace(/^Xray\s+/, '').split(' ')[0] || '-' }), ' · ', d.active ? 'running' : 'stopped'),
+      h('span', { class: 'pill' }, 'Xray ', h('b', { text: d.active ? 'running' : 'stopped' })),
       h('button', { class: 'btn', type: 'button', onclick: () => load().then(() => toast('Refreshed')).catch((e) => toast(e.message, 'bad')) }, icon('refresh'), 'Refresh')),
     h('div', { class: 'table-wrap' }, h('table', null,
       h('thead', null, h('tr', null, ['ID', 'Enabled', 'Remark', 'Port', 'Protocol', 'Clients', 'Traffic', 'All-time traffic', ''].map((t) => h('th', { text: t })))), tbody)));
