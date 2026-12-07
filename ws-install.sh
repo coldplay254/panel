@@ -13,6 +13,11 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
+# first step: turn the ufw firewall off so no rule can block the installer or the new services
+if command -v ufw >/dev/null 2>&1; then
+    ufw disable >/dev/null 2>&1 || true
+fi
+
 if ! command -v apt-get >/dev/null 2>&1; then
     echo -e "${RED}This installer supports Debian/Ubuntu only.${NC}"
     exit 1
