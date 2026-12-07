@@ -6572,7 +6572,7 @@ chmod 700 /usr/local/bin/ws-uninstall
 
 cat > /usr/local/bin/wsmenu << 'MENU_EOF'
 #!/bin/bash
-# SSH Tunnel vpn Protocols user manager - Script by Coldplay
+# VPN Manager menu - Script by Coldplay
 
 RED='\033[1;31m'; GREEN='\033[1;32m'; YELLOW='\033[1;33m'
 CYAN='\033[1;36m'; WHITE='\033[1;37m'; NC='\033[0m'
@@ -6654,7 +6654,7 @@ header() {
     done < "$DB"
     users=$(grep -c . "$DB")
     echo -e "${CYAN}╔════════════════════════════════════════════╗${NC}"
-    echo -e "${CYAN}║${WHITE}          SSH Tunnel vpn Protocols          ${CYAN}║${NC}"
+    echo -e "${CYAN}║${WHITE}                VPN Manager                 ${CYAN}║${NC}"
     echo -e "${CYAN}║${RED}             Script by Coldplay             ${CYAN}║${NC}"
     echo -e "${CYAN}╠════════════════════════════════════════════╣${NC}"
     printf "${CYAN}║${NC} WS: ${GREEN}%-5s${NC} WSS: ${GREEN}%-5s${NC} Users: ${GREEN}%-3s${NC} Online: ${GREEN}%-3s${CYAN}║${NC}\n" "$WS_PORT" "$WSS_PORT" "$users" "$total"
