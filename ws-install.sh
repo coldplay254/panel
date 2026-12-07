@@ -229,6 +229,7 @@ cat "\$RENEWED_LINEAGE/privkey.pem" "\$RENEWED_LINEAGE/fullchain.pem" > ${PEM}
 chmod 600 ${PEM}
 systemctl try-restart ws-tls
 systemctl try-restart ws-panel 2>/dev/null || true
+systemctl try-restart ws-xray 2>/dev/null || true
 HOOK
         chmod +x /etc/letsencrypt/renewal-hooks/deploy/sshws.sh
         CERT_TYPE="Let's Encrypt"
@@ -271,6 +272,9 @@ net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
 net.core.rmem_max = 16777216
 net.core.wmem_max = 16777216
+net.core.rmem_default = 4194304
+net.core.wmem_default = 4194304
+net.core.netdev_max_backlog = 5000
 net.ipv4.tcp_rmem = 4096 131072 16777216
 net.ipv4.tcp_wmem = 4096 65536 16777216
 net.ipv4.tcp_slow_start_after_idle = 0
@@ -2063,6 +2067,17 @@ XRAY_STORE = os.path.join(SSHWS_DIR, "xray.json")
 XRAY_CONFIG = os.path.join(SSHWS_DIR, "xray-config.json")
 XRAY_USAGE = os.path.join(SSHWS_DIR, "xray-usage.json")
 XRAY_UNIT = "/etc/systemd/system/ws-xray.service"
+def tls_defaults():
+    """Certificate and key already issued for this server: Let's Encrypt (fullchain + privkey) when present, else the panel certificate."""
+    domain = read_text(os.path.join(SSHWS_DIR, "domain")).strip()
+    if domain and HOST_RE.match(domain):
+        live = f"/etc/letsencrypt/live/{domain}"
+        cert, key = os.path.join(live, "fullchain.pem"), os.path.join(live, "privkey.pem")
+        if os.path.isfile(cert) and os.path.isfile(key):
+            return {"cert": cert, "key": key, "source": "Let's Encrypt"}
+    return {"cert": PEM_FILE, "key": PEM_FILE, "source": "panel certificate"}
+
+
 XRAY_API_PORT = 10085
 XRAY_API = f"127.0.0.1:{XRAY_API_PORT}"
 XRAY_PROTOCOLS = ("vless", "vmess", "trojan", "shadowsocks")
@@ -2298,7 +2313,7 @@ def xray_inbound_obj(ib, users):
             xs["host"] = ib["host"]
         stream["xhttpSettings"] = xs
     if ib["security"] == "tls":
-        tls = {"minVersion": "1.2", "certificates": [{"certificateFile": ib.get("cert_file") or PEM_FILE, "keyFile": ib.get("key_file") or PEM_FILE}]}
+        tls = {"minVersion": "1.2", "certificates": [{"certificateFile": ib.get("cert_file") or tls_defaults()["cert"], "keyFile": ib.get("key_file") or tls_defaults()["key"]}]}
         stream["tlsSettings"] = tls
     return {"tag": f"in-{ib['id']}", "listen": "0.0.0.0", "port": ib["port"], "protocol": p,
             "settings": settings, "streamSettings": stream,
@@ -2432,9 +2447,16 @@ def xray_commit(store, old_ports):
     xray_ufw(old_ports, xray_ports(store))
 
 
-def xray_link(ib, c, host):
+def xray_link(ib, c, host, ep=None):
+    """Connection link. With an external proxy entry the link uses its address and port (and optionally forces TLS on or off)."""
     p, net, sec = ib["protocol"], ib["network"], ib["security"]
-    label = f"{ib['remark']}-{c['email']}"
+    addr, port, suffix = host, ib["port"], ""
+    if ep:
+        addr, port = ep["dest"], ep["port"]
+        if p != "shadowsocks" and ep.get("tls") in ("tls", "none"):
+            sec = ep["tls"]
+        suffix = f"-{ep['remark']}" if ep.get("remark") else ""
+    label = f"{ib['remark']}-{c['email']}{suffix}"
     name = urllib.parse.quote(label, safe="")
     sni = ib.get("sni") or ib["host"] or host
     q = {"type": net, "security": sec}
@@ -2453,17 +2475,24 @@ def xray_link(ib, c, host):
         q["sni"] = sni
     query = urllib.parse.urlencode(q)
     if p == "vless":
-        return f"vless://{urllib.parse.quote(c['id'], safe='')}@{host}:{ib['port']}?{query}#{name}"
+        return f"vless://{urllib.parse.quote(c['id'], safe='')}@{addr}:{port}?{query}#{name}"
     if p == "trojan":
-        return f"trojan://{urllib.parse.quote(c['id'], safe='')}@{host}:{ib['port']}?{query}#{name}"
+        return f"trojan://{urllib.parse.quote(c['id'], safe='')}@{addr}:{port}?{query}#{name}"
     if p == "vmess":
-        obj = {"v": "2", "ps": label, "add": host, "port": str(ib["port"]), "id": c["id"], "aid": "0",
+        obj = {"v": "2", "ps": label, "add": addr, "port": str(port), "id": c["id"], "aid": "0",
                "scy": "auto", "net": net, "type": "none", "host": ib["host"],
                "path": ib["service"] if net == "grpc" else ib["path"],
                "tls": "tls" if sec == "tls" else "", "sni": sni if sec == "tls" else ""}
         return "vmess://" + base64.b64encode(json.dumps(obj).encode()).decode()
     cred = base64.urlsafe_b64encode(f"{ib['method']}:{c['id']}".encode()).decode().rstrip("=")
-    return f"ss://{cred}@{host}:{ib['port']}#{name}"
+    return f"ss://{cred}@{addr}:{port}#{name}"
+
+
+def xray_links(ib, c, host):
+    """One link per external proxy entry when it is on, otherwise the direct link."""
+    if ib.get("external_proxy_on") and ib.get("external_proxy"):
+        return [xray_link(ib, c, host, ep) for ep in ib["external_proxy"]]
+    return [xray_link(ib, c, host)]
 
 
 def xray_overview():
@@ -2502,7 +2531,7 @@ def xray_overview():
                 "up": cu["up"], "down": cu["down"], "all": cu["all_up"] + cu["all_down"],
                 "quota_bytes": q, "quota_gb": round(q / GB, 2), "expires": c.get("expires", ""),
                 "days_left": days_left(c["expires"]) if c.get("expires") else None,
-                "online": online, "link": xray_link(ib, c, host),
+                "online": online, "link": xray_links(ib, c, host)[0], "links": xray_links(ib, c, host),
             })
         for k in n:
             tot["counts"][k] += n[k]
@@ -2513,11 +2542,13 @@ def xray_overview():
             "id": ib["id"], "remark": ib["remark"], "enabled": ib.get("enabled", True), "port": ib["port"],
             "protocol": ib["protocol"], "network": ib["network"], "security": ib["security"],
             "host": ib["host"], "path": ib["path"], "service": ib["service"], "method": ib["method"],
-            "cert_file": ib.get("cert_file") or PEM_FILE, "key_file": ib.get("key_file") or PEM_FILE, "sni": ib.get("sni", ""),
+            "cert_file": ib.get("cert_file") or tls_defaults()["cert"], "key_file": ib.get("key_file") or tls_defaults()["key"], "sni": ib.get("sni", ""),
+            "external_proxy_on": bool(ib.get("external_proxy_on")), "external_proxy": ib.get("external_proxy") or [],
             "up": iu["up"], "down": iu["down"], "all": iu["all_up"] + iu["all_down"],
             "counts": n, "clients": cl,
         })
     out["inbounds"] = rows
+    out["tls_defaults"] = tls_defaults()
     out["summary"] = {"inbounds": len(rows), **tot}
     return out
 
@@ -2536,8 +2567,8 @@ def xray_fields(body, ib=None):
         raise ApiError("Unknown transport")
     if security not in ("none", "tls"):
         raise ApiError("Security must be none or tls")
-    cert_file = str(body.get("cert_file", (ib or {}).get("cert_file", "")) or PEM_FILE).strip()
-    key_file = str(body.get("key_file", (ib or {}).get("key_file", "")) or PEM_FILE).strip()
+    cert_file = str(body.get("cert_file", (ib or {}).get("cert_file", "")) or tls_defaults()["cert"]).strip()
+    key_file = str(body.get("key_file", (ib or {}).get("key_file", "")) or tls_defaults()["key"]).strip()
     sni = str(body.get("sni", (ib or {}).get("sni", "")) or "").strip().lower()
     if not HOST_RE.match(sni):
         raise ApiError("SNI must be a domain name")
@@ -2566,9 +2597,36 @@ def xray_fields(body, ib=None):
     method = str(body.get("method", "") or SS_METHODS[0])
     if method not in SS_METHODS:
         raise ApiError("Unknown cipher")
+    ep_on = bool(body.get("external_proxy_on", (ib or {}).get("external_proxy_on", False)))
+    ep_raw = body.get("external_proxy", (ib or {}).get("external_proxy", []))
+    if not isinstance(ep_raw, list) or len(ep_raw) > 10:
+        raise ApiError("External proxy: up to 10 entries")
+    ext = []
+    for e in ep_raw:
+        if not isinstance(e, dict):
+            raise ApiError("External proxy entry is invalid")
+        dest = str(e.get("dest", "") or "").strip().lower()
+        if not dest or not HOST_RE.match(dest):
+            raise ApiError("External proxy address must be a domain name or an IPv4 address")
+        try:
+            eport = int(e.get("port"))
+        except (TypeError, ValueError):
+            eport = 0
+        if not 1 <= eport <= 65535:
+            raise ApiError("External proxy port must be 1-65535")
+        etls = str(e.get("tls", "same") or "same")
+        if etls not in ("same", "tls", "none"):
+            raise ApiError("External proxy TLS must be same, tls or none")
+        eremark = str(e.get("remark", "") or "").strip()
+        if not re.match(r"^[A-Za-z0-9 ._-]{0,40}$", eremark):
+            raise ApiError("External proxy remark: up to 40 letters, digits, spaces, . _ -")
+        ext.append({"dest": dest, "port": eport, "tls": etls, "remark": eremark})
+    if ep_on and not ext:
+        raise ApiError("Add at least one external proxy, or turn it off")
     return {"remark": remark, "protocol": protocol, "port": port, "network": network, "security": security,
             "host": host, "path": path, "service": service, "method": method,
-            "cert_file": cert_file, "key_file": key_file, "sni": sni}
+            "cert_file": cert_file, "key_file": key_file, "sni": sni,
+            "external_proxy_on": ep_on, "external_proxy": ext}
 
 
 def xray_check_port(store, port, self_id=None):
@@ -5673,7 +5731,7 @@ async function pageXray(root) {
         c.quota_bytes > 0 ? h('span', { class: 'muted', text: ` / ${fmtBytes(c.quota_bytes)}` }) : null),
       h('td', { text: fmtBytes(c.all) }), h('td', { text: exp }),
       h('td', null, h('div', { class: 'actions' },
-        act('copy', 'Copy connection link', () => copyText(c.link)),
+        act('copy', 'Copy connection link', () => copyText((c.links || [c.link]).join('\n'))),
         h('button', { class: 'btn btn-sm', type: 'button', onclick: () => exportQr(c) }, 'QR Code'),
         act('edit', 'Edit client', () => clientModal(ib, c)),
         act(c.enabled ? 'pause' : 'play', c.enabled ? 'Disable client' : 'Enable client', () => post(`${base}/toggle`)),
@@ -5685,8 +5743,8 @@ async function pageXray(root) {
 
   async function exportQr(c) {
     const status = h('p', { text: 'Generating QR code…' });
-    const content = h('div', null, status, h('p', { class: 'hint', text: 'Scan with your VPN app on another phone. This code contains private connection credentials.' }));
-    const modal = openModal('Export configuration — ' + c.email, content, [btn('Copy link', '', () => copyText(c.link)), closeBtn('Close')]);
+    const content = h('div', null, status, h('p', { class: 'hint', text: 'Scan with your VPN app on another phone. This code contains private connection credentials.' + ((c.links || []).length > 1 ? ' The code holds the first external proxy; Copy all links has every one.' : '') }));
+    const modal = openModal('Export configuration — ' + c.email, content, [btn((c.links || []).length > 1 ? 'Copy all links' : 'Copy link', '', () => copyText((c.links || [c.link]).join('\n'))), closeBtn('Close')]);
     try {
       const result = await api('/xray/export-qr', { method: 'POST', body: { link: c.link } });
       if (!modal.box.isConnected) return;
@@ -5730,7 +5788,35 @@ async function pageXray(root) {
     const certFile = h('input', { class: 'input mono', value: f.cert_file || '', placeholder: '/etc/letsencrypt/live/example.com/fullchain.pem' });
     const keyFile = h('input', { class: 'input mono', value: f.key_file || '', placeholder: '/etc/letsencrypt/live/example.com/privkey.pem' });
     const sni = h('input', { class: 'input', value: f.sni || '', placeholder: 'example.com' });
-    const tlsFields = h('div', { class: 'card section-gap' }, field('TLS certificate file', certFile, 'Absolute PEM path; blank uses panel certificate.'), field('TLS private key file', keyFile, 'Absolute PEM path; blank uses panel certificate.'), field('TLS SNI', sni, 'Client server name; blank uses Host or panel address.'));
+    const tlsFields = h('div', { class: 'card section-gap' }, field('TLS certificate file (public key)', certFile, 'Filled from the certificate installed with SSH. You can change it.'), field('TLS private key file (privkey.pem)', keyFile, 'Filled from the certificate installed with SSH. You can change it.'), field('TLS SNI', sni, 'Client server name; blank uses Host or panel address.'));
+    const ext = { on: !!f.external_proxy_on, rows: (f.external_proxy || []).map((r) => ({ dest: r.dest, port: r.port, tls: r.tls, remark: r.remark || '' })) };
+    const extList = h('div', { class: 'ext-list' });
+    const extSwitch = h('button', { class: 'switch' + (ext.on ? ' on' : ''), type: 'button', 'aria-label': 'External proxy' });
+    const extAdd = h('button', { class: 'btn btn-sm icon-btn', type: 'button', 'aria-label': 'Add external proxy' }, icon('plus'));
+    const newExt = () => ({ dest: '', port: Number(port.value) || 443, tls: 'same', remark: '' });
+    const drawExt = () => {
+      extSwitch.classList.toggle('on', ext.on);
+      extList.classList.toggle('hidden', !ext.on);
+      extList.replaceChildren(...ext.rows.map((r, i) => {
+        const dest = h('input', { class: 'input', placeholder: 'Address or IP', value: r.dest, 'aria-label': 'External proxy address' });
+        const eport = h('input', { class: 'input', type: 'number', min: '1', max: '65535', value: String(r.port), style: 'max-width:96px', 'aria-label': 'External proxy port' });
+        const etls = selectEl([['same', 'Same'], ['tls', 'TLS'], ['none', 'None']], r.tls);
+        etls.style.maxWidth = '96px';
+        const remarkIn = h('input', { class: 'input', placeholder: 'Remark', value: r.remark, style: 'max-width:140px', 'aria-label': 'External proxy remark' });
+        dest.addEventListener('input', () => { r.dest = dest.value.trim(); });
+        eport.addEventListener('input', () => { r.port = Number(eport.value); });
+        etls.addEventListener('change', () => { r.tls = etls.value; });
+        remarkIn.addEventListener('input', () => { r.remark = remarkIn.value.trim(); });
+        const del = h('button', { class: 'btn btn-sm icon-btn', type: 'button', 'aria-label': 'Remove external proxy' }, icon('trash'));
+        del.addEventListener('click', () => { ext.rows.splice(i, 1); if (!ext.rows.length) ext.on = false; drawExt(); });
+        return h('div', { class: 'input-row', style: 'flex-wrap:wrap;margin-bottom:8px' }, dest, eport, etls, remarkIn, del);
+      }));
+    };
+    extSwitch.addEventListener('click', () => { ext.on = !ext.on; if (ext.on && !ext.rows.length) ext.rows.push(newExt()); drawExt(); });
+    extAdd.addEventListener('click', () => { ext.on = true; ext.rows.push(newExt()); drawExt(); });
+    drawExt();
+    const extField = field('External proxy', h('div', null, h('div', { class: 'input-row', style: 'align-items:center;margin-bottom:8px' }, extSwitch, extAdd), extList),
+      'Client links use these addresses and ports instead of this server\'s (for example a CDN or a fronting IP). TLS: Same keeps the inbound setting.');
     const custom = idInput(f.client_id || '');
     const customField = field('Initial client UUID / custom ID', custom.row, 'VLESS only. Blank generates a random UUID.');
     const fPath = field('Path', path), fSvc = field('gRPC service name', service), fMethod = field('Cipher', method);
@@ -5739,6 +5825,10 @@ async function pageXray(root) {
       if (ss) { net.value = 'tcp'; sec.value = 'none'; }
       net.disabled = ss; sec.disabled = ss;
       tlsFields.classList.toggle('hidden', sec.value !== 'tls');
+      if (sec.value === 'tls' && d.tls_defaults) {
+        if (!certFile.value.trim()) certFile.value = d.tls_defaults.cert;
+        if (!keyFile.value.trim()) keyFile.value = d.tls_defaults.key;
+      }
       customField.classList.toggle('hidden', edit || proto.value !== 'vless');
       fPath.classList.toggle('hidden', !(net.value === 'ws' || net.value === 'xhttp'));
       fSvc.classList.toggle('hidden', net.value !== 'grpc');
@@ -5751,12 +5841,12 @@ async function pageXray(root) {
       h('div', { class: 'grid-2' }, field('Protocol', proto, edit ? 'The protocol cannot change after creation.' : ''),
         field('Port', h('div', { class: 'input-row' }, port, h('button', { class: 'btn', type: 'button', onclick: () => { port.value = String(randPort()); } }, 'Random')))),
       h('div', { class: 'grid-2' }, field('Transport', net), field('Security', sec)),
-      imported ? h('p',{class:'hint',text:'Original remote address: '+imported.source+' (local inbound uses this VPS address)'}) : null, customField, fMethod, field('Transport Host', host, 'Optional transport host; also used as fallback SNI.'), fPath, fSvc, tlsFields, err);
+      imported ? h('p',{class:'hint',text:'Original remote address: '+imported.source+' (local inbound uses this VPS address)'}) : null, customField, fMethod, field('Transport Host', host, 'Optional transport host; also used as fallback SNI.'), fPath, fSvc, tlsFields, extField, err);
     openModal(edit ? `Edit ${f.remark}` : 'Add inbound', body, [closeBtn('Cancel'), btn(edit ? 'Save changes' : 'Create inbound', 'btn-primary', async (close, b) => {
       err.textContent = '';
       b.disabled = true;
       try {
-        const payload = { remark: remark.value, protocol: proto.value, port: Number(port.value), network: net.value, security: sec.value, host: host.value, path: path.value, service: service.value, method: method.value, cert_file: certFile.value, key_file: keyFile.value, sni: sni.value, client_id: !edit && proto.value === "vless" ? custom.input.value : "" };
+        const payload = { remark: remark.value, protocol: proto.value, port: Number(port.value), network: net.value, security: sec.value, host: host.value, path: path.value, service: service.value, method: method.value, cert_file: certFile.value, key_file: keyFile.value, sni: sni.value, external_proxy_on: ext.on, external_proxy: ext.rows, client_id: !edit && proto.value === "vless" ? custom.input.value : "" };
         await api(edit ? `/xray/inbounds/${ib.id}/update` : '/xray/inbounds', { method: 'POST', body: payload });
         close();
         toast(edit ? 'Inbound updated' : 'Inbound created', 'good');
@@ -7535,6 +7625,7 @@ Type=simple
 User=nobody
 RuntimeDirectory=ws-dnstt
 Environment=GOGC=50 GOMEMLIMIT=96MiB
+Nice=-10
 RuntimeDirectoryMode=0700
 EnvironmentFile=-/etc/sshws/slowdns/slowdns.env
 ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/slowdns/server.key /run/ws-dnstt/server.key
@@ -7549,6 +7640,10 @@ LimitNOFILE=65536
 [Install]
 WantedBy=multi-user.target
 EOF
+    # servers with 1 GB or more of RAM get a looser memory cap: less garbage collection, steadier speed
+    if (( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) >= 900000 )); then
+        sed -i 's/^Environment=GOGC=50 GOMEMLIMIT=96MiB/Environment=GOGC=100 GOMEMLIMIT=256MiB/' /etc/systemd/system/ws-slowdns.service
+    fi
     systemctl daemon-reload
     systemctl disable ws-slowdns >/dev/null 2>&1
     SDNS_INFO=$(SSH_PORT=$SSH_PORT python3 /usr/local/bin/ssh-manager-panel.py setup-slowdns 2>&1)
