@@ -36,7 +36,7 @@ cat_uninstaller() {
 #!/bin/bash
 set -u
 [[ $EUID -eq 0 ]] || { echo 'Run as root.'; exit 1; }
-echo 'Remove VPN Manager and EVERY protocol (SSH WS/TLS, Xray, OpenVPN, WireGuard, AmneziaWG, UDP Custom, SlowDNS, QUICStorm, EtherNova, VEIL)?'
+echo 'Remove VPN Manager and EVERY protocol (SSH WS/TLS, Xray, OpenVPN, WireGuard, AmneziaWG, UDP Custom, SlowDNS, QUICStorm, EtherNova, ECLIPSE)?'
 echo 'Linux accounts, OpenSSH, certificates and apt packages are retained. A private backup of all settings is saved first.'
 echo 'Existing VPN connections will disconnect. Use ordinary SSH or the VPS console.'
 read -r -p 'Type UNINSTALL to confirm: ' answer </dev/tty || exit 1
@@ -58,7 +58,7 @@ fi
 if [[ -f /opt/ethernova/vpn_server.config ]]; then
     cp -a /opt/ethernova/vpn_server.config "$backup/" || exit 1
 fi
-units=(ws-panel ws-xray ws-proxy ws-tls ws-connlimit ws-limit torrent-block udpgw ws-ovpn-udp ws-ovpn-tcp ws-ovpn-relay ws-ovpn-tls ws-ovpn-nat ws-slowdns ws-udpcustom ws-awg ws-wg ws-slipstream ws-ethernova ws-veil ws-veil-decoy)
+units=(ws-panel ws-xray ws-proxy ws-tls ws-connlimit ws-limit torrent-block udpgw ws-ovpn-udp ws-ovpn-tcp ws-ovpn-relay ws-ovpn-tls ws-ovpn-nat ws-slowdns ws-udpcustom ws-awg ws-wg ws-slipstream ws-ethernova ws-eclipse ws-eclipse-decoy)
 systemctl disable --now ws-autoreboot.timer torrent-block-watch.timer ws-udpcustom-watch.timer >/dev/null 2>&1
 rm -f /etc/systemd/system/ws-udpcustom-watch.timer /etc/systemd/system/ws-udpcustom-watch.service /etc/systemd/system/ws-autoreboot.timer /etc/systemd/system/ws-autoreboot.service /etc/systemd/system/torrent-block-watch.timer /etc/systemd/system/torrent-block-watch.service
 for unit in "${units[@]}"; do
@@ -103,7 +103,7 @@ for p, k in (("/etc/sshws/awg/params.env", "AWG_PORT"), ("/etc/sshws/wg/params.e
     v = env(p).get(k)
     if v:
         out.append(v + "/udp")
-v = env("/etc/sshws/veil/params.env").get("VEIL_PORT")
+v = env("/etc/sshws/eclipse/params.env").get("ECLIPSE_PORT")
 if v:
     out.append(v + "/tcp")
 c = j("/etc/sshws/udpcustom/config.json")
@@ -129,8 +129,8 @@ rm -f /etc/security/limits.d/sshws.conf /etc/sysctl.d/99-sshws.conf /etc/letsenc
 if [[ $(readlink /usr/local/bin/menu) == /usr/local/bin/wsmenu ]]; then
     rm -f /usr/local/bin/menu || exit 1
 fi
-rm -f /etc/pam.d/ws-ovpn /etc/sysctl.d/99-sshws-ovpn.conf /etc/sysctl.d/99-sshws-awg.conf /etc/sysctl.d/99-sshws-wg.conf /etc/amnezia/amneziawg/awg0.conf /etc/wireguard/wg0.conf /usr/local/bin/{ws-autoreboot,slipstream-nat,slipstream-info,quicstorm-info,slipstream-server,ethernova-client,ethernova-guard,dnstt-server,wg-client,awg-client,udpcustom-info,udp-custom-server,awg-client,awg,awg-quick,amneziawg-go,slowdns-nat,ovpn-relay.py,ovpn-nat,ws-proxy.py,ws-limit,ws-connlimit,torrent-block,ssh-manager-panel.py,wsmenu,veil-server,veil-info} || exit 1
-rm -rf /usr/local/share/ssh-manager /usr/local/go-ws /etc/sshws /etc/amnezia /opt/ethernova /var/www/veil-decoy || exit 1
+rm -f /etc/pam.d/ws-ovpn /etc/sysctl.d/99-sshws-ovpn.conf /etc/sysctl.d/99-sshws-awg.conf /etc/sysctl.d/99-sshws-wg.conf /etc/amnezia/amneziawg/awg0.conf /etc/wireguard/wg0.conf /usr/local/bin/{ws-autoreboot,slipstream-nat,slipstream-info,quicstorm-info,slipstream-server,ethernova-client,ethernova-guard,dnstt-server,wg-client,awg-client,udpcustom-info,udp-custom-server,awg-client,awg,awg-quick,amneziawg-go,slowdns-nat,ovpn-relay.py,ovpn-nat,ws-proxy.py,ws-limit,ws-connlimit,torrent-block,ssh-manager-panel.py,wsmenu,eclipse-server,eclipse-info} || exit 1
+rm -rf /usr/local/share/ssh-manager /usr/local/go-ws /etc/sshws /etc/amnezia /opt/ethernova /var/www/eclipse-decoy || exit 1
 id ethernova >/dev/null 2>&1 && userdel ethernova >/dev/null 2>&1
 if [[ -x /usr/local/bin/xray && ! -f /etc/systemd/system/xray.service && ! -f /etc/systemd/system/x-ui.service ]]; then
     read -r -p 'Also delete the Xray-core binary? [Y/n]: ' ans </dev/tty || ans=n
@@ -1867,7 +1867,7 @@ class Stats(threading.Thread):
                   ("ws-xray", "Xray-core", ["ws-xray"]),
                   ("torrent-block", "Torrent blocking", ["torrent-block"])]
         for _u, _l in (("ws-ovpn-udp", "OpenVPN UDP"), ("ws-ovpn-tcp", "OpenVPN TCP"), ("ws-udpcustom", "UDP Custom"), ("ws-awg", "AmneziaWG"),
-                       ("ws-wg", "WireGuard"), ("ws-ethernova", "EtherNova"), ("ws-veil", "VEIL")):
+                       ("ws-wg", "WireGuard"), ("ws-ethernova", "EtherNova"), ("ws-eclipse", "ECLIPSE")):
             if unit_exists(_u):
                 wanted.append((_u, _l, [_u]))
         for _u, _l, _st in (("ws-slowdns", "SlowDNS", sdns_load), ("ws-slipstream", "QUICStorm", ss_load)):
@@ -3029,10 +3029,10 @@ WGC = {
     "ethernova": {"tool": "/usr/local/bin/ethernova-client", "unit": "ws-ethernova", "dir": "/etc/sshws/ethernova", "label": "EtherNova", "iface": ""},
 }
 CLIENT_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
-VEIL_DIR = os.path.join(SSHWS_DIR, "veil")
-VEIL_PARAMS = os.path.join(VEIL_DIR, "params.env")
-VEIL_TARGET_RE = re.compile(r"^[A-Za-z0-9.\-]+:\d{1,5}$")
-VEIL_LOCK = threading.RLock()
+ECLIPSE_DIR = os.path.join(SSHWS_DIR, "eclipse")
+ECLIPSE_PARAMS = os.path.join(ECLIPSE_DIR, "params.env")
+ECLIPSE_TARGET_RE = re.compile(r"^[A-Za-z0-9.\-]+:\d{1,5}$")
+ECLIPSE_LOCK = threading.RLock()
 
 
 def env_file(path):
@@ -3162,24 +3162,24 @@ def ss_overview():
             "ssh_port": SSH_PORT, "internal": SS_INTERNAL, "records": dns_records(st["domain"], info["ip"])}
 
 
-# ---- VEIL (TLS-camouflaged tunnel; this project's own protocol, not a third-party one)
-def veil_installed():
-    return os.path.exists("/usr/local/bin/veil-server") and unit_exists("ws-veil")
+# ---- ECLIPSE (TLS-camouflaged tunnel; this project's own protocol, not a third-party one)
+def eclipse_installed():
+    return os.path.exists("/usr/local/bin/eclipse-server") and unit_exists("ws-eclipse")
 
 
-def veil_load():
-    env = env_file(VEIL_PARAMS)
-    return {"port": env.get("VEIL_PORT", ""), "target": env.get("VEIL_TARGET", ""), "sni": env.get("VEIL_SNI", "")}
+def eclipse_load():
+    env = env_file(ECLIPSE_PARAMS)
+    return {"port": env.get("ECLIPSE_PORT", ""), "target": env.get("ECLIPSE_TARGET", ""), "sni": env.get("ECLIPSE_SNI", "")}
 
 
-def veil_fingerprint():
-    rc, out = run(["openssl", "x509", "-in", os.path.join(VEIL_DIR, "fullchain.pem"), "-noout", "-fingerprint", "-sha256"], timeout=10)
+def eclipse_fingerprint():
+    rc, out = run(["openssl", "x509", "-in", os.path.join(ECLIPSE_DIR, "fullchain.pem"), "-noout", "-fingerprint", "-sha256"], timeout=10)
     return out.split("=", 1)[1].strip().replace(":", "").lower() if rc == 0 and "=" in out else ""
 
 
-def veil_validate(body):
+def eclipse_validate(body):
     target = str(body.get("target", "") or "").strip()
-    if not VEIL_TARGET_RE.match(target):
+    if not ECLIPSE_TARGET_RE.match(target):
         raise ApiError("Enter the forwarding target as host:port, for example 127.0.0.1:22")
     try:
         port = int(body.get("port") or 443)
@@ -3190,45 +3190,45 @@ def veil_validate(body):
     return {"target": target, "port": str(port)}
 
 
-def veil_apply(st):
-    with VEIL_LOCK:
-        if not veil_installed():
-            raise ApiError("VEIL is not installed. Re-run the installer (it needs Rust to build the server).")
-        old = veil_load()
-        os.makedirs(VEIL_DIR, mode=0o700, exist_ok=True)
-        sni = old.get("sni") or "veil.local"
-        atomic_write(VEIL_PARAMS, f"VEIL_PORT={st['port']}\nVEIL_TARGET={st['target']}\nVEIL_SNI={sni}\n", 0o600)
+def eclipse_apply(st):
+    with ECLIPSE_LOCK:
+        if not eclipse_installed():
+            raise ApiError("ECLIPSE is not installed. Re-run the installer (it needs Rust to build the server).")
+        old = eclipse_load()
+        os.makedirs(ECLIPSE_DIR, mode=0o700, exist_ok=True)
+        sni = old.get("sni") or "eclipse.local"
+        atomic_write(ECLIPSE_PARAMS, f"ECLIPSE_PORT={st['port']}\nECLIPSE_TARGET={st['target']}\nECLIPSE_SNI={sni}\n", 0o600)
         run(["systemctl", "daemon-reload"], timeout=20)
-        run(["systemctl", "restart", "ws-veil"], timeout=40)
+        run(["systemctl", "restart", "ws-eclipse"], timeout=40)
         if ufw_active() and old.get("port") != st["port"]:
             if old.get("port"):
                 run(["ufw", "delete", "allow", old["port"] + "/tcp"], timeout=15)
             run(["ufw", "allow", st["port"] + "/tcp"], timeout=15)
-        log("VEIL applied: port " + st["port"] + " -> " + st["target"])
+        log("ECLIPSE applied: port " + st["port"] + " -> " + st["target"])
 
 
-def veil_save_settings(body):
-    veil_apply(veil_validate(body))
+def eclipse_save_settings(body):
+    eclipse_apply(eclipse_validate(body))
 
 
-def veil_regen_psk():
-    with VEIL_LOCK:
-        if not veil_installed():
-            raise ApiError("VEIL is not installed")
-        atomic_write(os.path.join(VEIL_DIR, "psk"), secrets.token_urlsafe(18) + "\n", 0o600)
-        if unit_active("ws-veil"):
-            run(["systemctl", "restart", "ws-veil"], timeout=40)
+def eclipse_regen_psk():
+    with ECLIPSE_LOCK:
+        if not eclipse_installed():
+            raise ApiError("ECLIPSE is not installed")
+        atomic_write(os.path.join(ECLIPSE_DIR, "psk"), secrets.token_urlsafe(18) + "\n", 0o600)
+        if unit_active("ws-eclipse"):
+            run(["systemctl", "restart", "ws-eclipse"], timeout=40)
 
 
-def veil_overview():
-    st = veil_load()
-    inst = veil_installed()
+def eclipse_overview():
+    st = eclipse_load()
+    inst = eclipse_installed()
     info = panel_info()
-    self_signed = (st["sni"] or "veil.local") == "veil.local"
-    return {"ok": True, "installed": inst, "active": inst and unit_active("ws-veil"), "port": st["port"],
+    self_signed = (st["sni"] or "eclipse.local") == "eclipse.local"
+    return {"ok": True, "installed": inst, "active": inst and unit_active("ws-eclipse"), "port": st["port"],
             "target": st["target"], "sni": st["sni"] or info["domain"], "self_signed": self_signed,
-            "psk": read_text(os.path.join(VEIL_DIR, "psk")).strip() if inst else "",
-            "fingerprint": veil_fingerprint() if inst and self_signed else "",
+            "psk": read_text(os.path.join(ECLIPSE_DIR, "psk")).strip() if inst else "",
+            "fingerprint": eclipse_fingerprint() if inst and self_signed else "",
             "host": info["host"], "ip": info["ip"]}
 
 
@@ -3394,12 +3394,12 @@ def _protocols_status():
     add("ethernova", "EtherNova", en_inst, en_inst and unit_active(enw["unit"]), enp, "ethernova",
         detail="Fast VPN with user accounts" + (f" · {wgc_count('ethernova')} users" if en_inst else ""))
 
-    ve = env_file("/etc/sshws/veil/params.env")
-    ve_inst = os.path.exists("/usr/local/bin/veil-server") and unit_exists("ws-veil") and bool(ve.get("VEIL_PORT"))
-    vep = [_pe(ve["VEIL_PORT"], "tcp", "VEIL (forwards to " + ve.get("VEIL_TARGET", "?") + ")")] if ve_inst else []
-    add("veil", "VEIL", ve_inst, ve_inst and unit_active("ws-veil"), vep, "veil",
-        detail=(ve.get("VEIL_SNI", "") + " · real certificate" if ve.get("VEIL_SNI") and ve.get("VEIL_SNI") != "veil.local"
-                else "self-signed certificate (pin via veil-info)") if ve_inst else "Not installed")
+    ve = env_file("/etc/sshws/eclipse/params.env")
+    ve_inst = os.path.exists("/usr/local/bin/eclipse-server") and unit_exists("ws-eclipse") and bool(ve.get("ECLIPSE_PORT"))
+    vep = [_pe(ve["ECLIPSE_PORT"], "tcp", "ECLIPSE (forwards to " + ve.get("ECLIPSE_TARGET", "?") + ")")] if ve_inst else []
+    add("eclipse", "ECLIPSE", ve_inst, ve_inst and unit_active("ws-eclipse"), vep, "eclipse",
+        detail=(ve.get("ECLIPSE_SNI", "") + " · real certificate" if ve.get("ECLIPSE_SNI") and ve.get("ECLIPSE_SNI") != "eclipse.local"
+                else "self-signed certificate (pin via eclipse-info)") if ve_inst else "Not installed")
     return out
 
 
@@ -3461,9 +3461,9 @@ def report_text():
 # ---- backup of every protocol (files are stored base64 inside the same JSON as the users)
 BACKUP_ITEMS = [(os.path.join(SSHWS_DIR, n), False) for n in
                 ("xray.json", "xray-config.json", "xray-usage.json", "ovpn.json", "slowdns.json", "slipstream.json")] + \
-               [(os.path.join(SSHWS_DIR, n), True) for n in ("ovpn", "slowdns", "slipstream", "udpcustom", "awg", "wg", "ethernova", "veil")] + \
+               [(os.path.join(SSHWS_DIR, n), True) for n in ("ovpn", "slowdns", "slipstream", "udpcustom", "awg", "wg", "ethernova", "eclipse")] + \
                [("/etc/amnezia/amneziawg/awg0.conf", False), ("/etc/wireguard/wg0.conf", False), ("/opt/ethernova/vpn_server.config", False)]
-BACKUP_RESTART = ("ws-xray", "ws-ovpn-udp", "ws-ovpn-tcp", "ws-ovpn-relay", "ws-ovpn-tls", "ws-udpcustom", "ws-awg", "ws-wg", "ws-veil")
+BACKUP_RESTART = ("ws-xray", "ws-ovpn-udp", "ws-ovpn-tcp", "ws-ovpn-relay", "ws-ovpn-tls", "ws-udpcustom", "ws-awg", "ws-wg", "ws-eclipse")
 BACKUP_FILE_MAX = 524288
 BACKUP_TOTAL_MAX = 12 * 1024 * 1024
 
@@ -4451,8 +4451,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_reply(ss_overview())
             if rel == "/udpcustom":
                 return self.json_reply(udpc_overview())
-            if rel == "/veil":
-                return self.json_reply(veil_overview())
+            if rel == "/eclipse":
+                return self.json_reply(eclipse_overview())
             if rel == "/protocols":
                 prs = protocols_status()
                 return self.json_reply({"ok": True, "protocols": [{k: v for k, v in p.items() if k != "ports"} for p in prs],
@@ -4513,12 +4513,12 @@ class Handler(BaseHTTPRequestHandler):
             if rel == "/slipstream/regen-cert":
                 ss_regen()
                 return self.json_reply(ss_overview())
-            if rel == "/veil":
-                veil_save_settings(self.read_json())
-                return self.json_reply(veil_overview())
-            if rel == "/veil/regen-psk":
-                veil_regen_psk()
-                return self.json_reply(veil_overview())
+            if rel == "/eclipse":
+                eclipse_save_settings(self.read_json())
+                return self.json_reply(eclipse_overview())
+            if rel == "/eclipse/regen-psk":
+                eclipse_regen_psk()
+                return self.json_reply(eclipse_overview())
             if rel == "/wgc":
                 return self.json_reply(wgc_api(self.read_json()))
             if rel == "/ovpn/ports":
@@ -5443,7 +5443,7 @@ const PAGES = {
   ethernova: { title: 'EtherNova Manager', icon: 'p_ethernova', render: (r) => pageWgc(r, 'ethernova') },
   slipstream: { title: 'QUICStorm Manager', icon: 'p_quicstorm', render: pageSlipstream },
   slowdns: { title: 'SlowDNS Manager', icon: 'p_slowdns', render: pageSlowdns },
-  veil: { title: 'VEIL Manager', icon: 'server', render: pageVeil },
+  eclipse: { title: 'ECLIPSE Manager', icon: 'server', render: pageEclipse },
   backup: { title: 'Backup & Restore', icon: 'backup', render: pageBackup },
   settings: { title: 'Settings', icon: 'settings', render: pageSettings },
 };
@@ -5581,8 +5581,8 @@ async function pageDashboard(root) {
 const STATE_TEXT = { active: 'Running', off: 'Stopped', unset: 'Not configured', missing: 'Not installed' };
 
 function protocolCards(list) {
-  const icons = { ssh: 'p_ssh', xray: 'p_xray', openvpn: 'p_openvpn', wireguard: 'p_wireguard', amneziawg: 'p_amneziawg', udpcustom: 'p_udpcustom', slowdns: 'p_slowdns', slipstream: 'p_quicstorm', ethernova: 'p_ethernova', veil: 'server' };
-  const tints = { ssh: '#60a5fa', xray: '#00d9ff', openvpn: '#ff983d', wireguard: '#ef5350', amneziawg: '#ff7043', udpcustom: '#ffca28', slowdns: '#00e69a', slipstream: '#26c6da', ethernova: '#7c4dff', veil: '#ab47bc' };
+  const icons = { ssh: 'p_ssh', xray: 'p_xray', openvpn: 'p_openvpn', wireguard: 'p_wireguard', amneziawg: 'p_amneziawg', udpcustom: 'p_udpcustom', slowdns: 'p_slowdns', slipstream: 'p_quicstorm', ethernova: 'p_ethernova', eclipse: 'server' };
+  const tints = { ssh: '#60a5fa', xray: '#00d9ff', openvpn: '#ff983d', wireguard: '#ef5350', amneziawg: '#ff7043', udpcustom: '#ffca28', slowdns: '#00e69a', slipstream: '#26c6da', ethernova: '#7c4dff', eclipse: '#ab47bc' };
   return h('div', { class: 'proto-grid' }, list.map((p) =>
     h('a', { class: 'proto', href: '#/' + p.page },
       h('div', { class: 'pico', style: tints[p.key] ? 'color:' + tints[p.key] : '' }, icon(icons[p.key] || 'server')),
@@ -5677,13 +5677,13 @@ async function pageUdpc(root) {
     h('p', { class: 'hint', text: 'In the app choose UDP Custom, enter the host, the port range and this password, then sign in with an SSH account. Shell: udpcustom-info' })));
 }
 
-/* ------------------------------------------------------------------ VEIL */
+/* ------------------------------------------------------------------ ECLIPSE */
 
-async function pageVeil(root) {
-  const d = await api('/veil');
+async function pageEclipse(root) {
+  const d = await api('/eclipse');
   if (!d.installed) {
-    root.replaceChildren(h('div', { class: 'card' }, cardTitle('server', 'VEIL'),
-      h('p', { text: 'VEIL is not installed. The installer builds it with Rust (this project\'s own protocol, native/veil). Build log: /tmp/veil-build.log. Re-run the installer to retry.' })));
+    root.replaceChildren(h('div', { class: 'card' }, cardTitle('server', 'ECLIPSE'),
+      h('p', { text: 'ECLIPSE is not installed. The installer builds it with Rust (this project\'s own protocol, native/eclipse). Build log: /tmp/eclipse-build.log. Re-run the installer to retry.' })));
     return;
   }
   const target = h('input', { class: 'input mono', placeholder: '127.0.0.1:22', spellcheck: 'false', autocapitalize: 'none' });
@@ -5693,24 +5693,24 @@ async function pageVeil(root) {
   const save = h('button', { class: 'btn btn-primary', type: 'button' }, icon('server'), 'Apply');
   save.addEventListener('click', async () => {
     save.disabled = true;
-    try { await api('/veil', { method: 'POST', body: { target: target.value.trim(), port: port.value } }); toast('VEIL applied', 'good'); await pageVeil(root); }
+    try { await api('/eclipse', { method: 'POST', body: { target: target.value.trim(), port: port.value } }); toast('ECLIPSE applied', 'good'); await pageEclipse(root); }
     catch (e) { toast(e.message, 'bad'); save.disabled = false; }
   });
   const regen = h('button', { class: 'btn btn-danger', type: 'button' }, icon('refresh'), 'New passphrase');
   regen.addEventListener('click', async () => {
     if (!(await confirmBox('New passphrase', 'Clients using the old passphrase can no longer connect until they are updated.', 'Create', true))) return;
-    try { await api('/veil/regen-psk', { method: 'POST' }); toast('New passphrase created', 'good'); await pageVeil(root); } catch (e) { toast(e.message, 'bad'); }
+    try { await api('/eclipse/regen-psk', { method: 'POST' }); toast('New passphrase created', 'good'); await pageEclipse(root); } catch (e) { toast(e.message, 'bad'); }
   });
   root.replaceChildren(
-    h('div', { class: 'card' }, h('div', { class: 'port-head' }, cardTitle('server', 'VEIL server'), stateBadge(d.active ? 'active' : 'off')),
+    h('div', { class: 'card' }, h('div', { class: 'port-head' }, cardTitle('server', 'ECLIPSE server'), stateBadge(d.active ? 'active' : 'off')),
       h('p', { class: 'hint', text: 'SSH or Xray carried inside a real TLS connection to a real certificate, with a short authenticated step inside that tunnel. Anyone without the passphrase is handed to an ordinary local web page instead of any sign a tunnel exists.' }),
       copyRow('Server', `${d.host}:${d.port}`), copyRow('Camouflage domain (SNI)', d.sni), copyRow('Passphrase', d.psk),
       d.self_signed ? copyRow('Certificate pin (self-signed)', d.fingerprint) : h('p', { class: 'hint', text: 'Using the real certificate for ' + d.sni + ' — no pin needed in the app.' }),
-      h('p', { class: 'hint', text: 'In the app choose VEIL, enter the server, domain and passphrase above, then sign in with an SSH account (or point an Xray profile at it).' })),
+      h('p', { class: 'hint', text: 'In the app choose ECLIPSE, enter the server, domain and passphrase above, then sign in with an SSH account (or point an Xray profile at it).' })),
     h('div', { class: 'card section-gap' }, cardTitle('settings', 'Change port / forwarding target'),
       h('div', { class: 'field' }, h('label', { text: 'Public port' }), port),
       h('div', { class: 'field' }, h('label', { text: 'Forwards to (host:port)' }), target),
-      h('p', { class: 'hint', text: 'Point this at an SSH port for SSH over VEIL, or at a local Xray inbound\'s port to carry Xray/V2Ray over VEIL instead.' }),
+      h('p', { class: 'hint', text: 'Point this at an SSH port for SSH over ECLIPSE, or at a local Xray inbound\'s port to carry Xray/V2Ray over ECLIPSE instead.' }),
       h('div', { class: 'btn-row' }, save, regen)));
 }
 
@@ -7209,7 +7209,7 @@ service_status() {
     echo
     local s
     local svcs=(ws-proxy ws-tls ssh udpgw ws-connlimit ws-panel ws-xray)
-    for s in ws-ovpn-udp ws-ovpn-tcp ws-slowdns ws-udpcustom ws-awg ws-wg ws-slipstream ws-ethernova ws-veil ws-veil-decoy; do
+    for s in ws-ovpn-udp ws-ovpn-tcp ws-slowdns ws-udpcustom ws-awg ws-wg ws-slipstream ws-ethernova ws-eclipse ws-eclipse-decoy; do
         [[ -f /etc/systemd/system/$s.service ]] && svcs+=("$s")
     done
     for s in "${svcs[@]}"; do
@@ -9016,63 +9016,63 @@ EOF
     fi
 fi
 
-# ---------- VEIL (TLS-camouflaged tunnel; this project's own protocol) ----------
-echo -e "${YELLOW}[20/20] Installing VEIL (TLS-camouflaged tunnel)...${NC}"
-VEIL_OK=0
-veil_port_free() { ! ss -H -lnt "sport = :$1" 2>/dev/null | grep -q .; }
-mkdir -p /etc/sshws/veil
-chmod 700 /etc/sshws/veil
-if [[ -s /etc/sshws/veil/params.env ]]; then
-    . /etc/sshws/veil/params.env
+# ---------- ECLIPSE (TLS-camouflaged tunnel; this project's own protocol) ----------
+echo -e "${YELLOW}[20/20] Installing ECLIPSE (TLS-camouflaged tunnel)...${NC}"
+ECLIPSE_OK=0
+eclipse_port_free() { ! ss -H -lnt "sport = :$1" 2>/dev/null | grep -q .; }
+mkdir -p /etc/sshws/eclipse
+chmod 700 /etc/sshws/eclipse
+if [[ -s /etc/sshws/eclipse/params.env ]]; then
+    . /etc/sshws/eclipse/params.env
 else
-    VEIL_PORT=443
-    while ! veil_port_free "$VEIL_PORT"; do VEIL_PORT=$((VEIL_PORT + 1)); done
-    VEIL_TARGET=127.0.0.1:${SSH_PORT:-22}
+    ECLIPSE_PORT=443
+    while ! eclipse_port_free "$ECLIPSE_PORT"; do ECLIPSE_PORT=$((ECLIPSE_PORT + 1)); done
+    ECLIPSE_TARGET=127.0.0.1:${SSH_PORT:-22}
 fi
-cat > /etc/sshws/veil/params.env << ENV
-VEIL_PORT=$VEIL_PORT
-VEIL_TARGET=$VEIL_TARGET
+cat > /etc/sshws/eclipse/params.env << ENV
+ECLIPSE_PORT=$ECLIPSE_PORT
+ECLIPSE_TARGET=$ECLIPSE_TARGET
 ENV
-if [[ ! -s /etc/sshws/veil/psk ]]; then
-    openssl rand -base64 24 > /etc/sshws/veil/psk
-    chmod 600 /etc/sshws/veil/psk
+if [[ ! -s /etc/sshws/eclipse/psk ]]; then
+    openssl rand -base64 24 > /etc/sshws/eclipse/psk
+    chmod 600 /etc/sshws/eclipse/psk
 fi
 # Prefer the real Let's Encrypt certificate already issued for $DOMAIN (so clients do normal certificate
 # validation, no pin needed); fall back to a self-signed certificate, same as QUICStorm's own certificate.
 if [[ -n $DOMAIN && -f $LE_DIR/fullchain.pem && -f $LE_DIR/privkey.pem ]]; then
-    ln -sf "$LE_DIR/fullchain.pem" /etc/sshws/veil/fullchain.pem
-    ln -sf "$LE_DIR/privkey.pem" /etc/sshws/veil/privkey.pem
-    VEIL_SNI=$DOMAIN
+    ln -sf "$LE_DIR/fullchain.pem" /etc/sshws/eclipse/fullchain.pem
+    ln -sf "$LE_DIR/privkey.pem" /etc/sshws/eclipse/privkey.pem
+    ECLIPSE_SNI=$DOMAIN
 else
-    VEIL_SNI=veil.local
-    if [[ ! -s /etc/sshws/veil/fullchain.pem || ! -s /etc/sshws/veil/privkey.pem ]]; then
-        rm -f /etc/sshws/veil/fullchain.pem /etc/sshws/veil/privkey.pem
-        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj "/CN=veil.local" \
-            -keyout /etc/sshws/veil/privkey.pem -out /etc/sshws/veil/fullchain.pem >/dev/null 2>&1
-        chmod 600 /etc/sshws/veil/privkey.pem; chmod 644 /etc/sshws/veil/fullchain.pem
+    ECLIPSE_SNI=eclipse.local
+    if [[ ! -s /etc/sshws/eclipse/fullchain.pem || ! -s /etc/sshws/eclipse/privkey.pem ]]; then
+        rm -f /etc/sshws/eclipse/fullchain.pem /etc/sshws/eclipse/privkey.pem
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj "/CN=eclipse.local" \
+            -keyout /etc/sshws/eclipse/privkey.pem -out /etc/sshws/eclipse/fullchain.pem >/dev/null 2>&1
+        chmod 600 /etc/sshws/eclipse/privkey.pem; chmod 644 /etc/sshws/eclipse/fullchain.pem
     fi
 fi
-sed -i '/^VEIL_SNI=/d' /etc/sshws/veil/params.env
-echo "VEIL_SNI=$VEIL_SNI" >> /etc/sshws/veil/params.env
+sed -i '/^ECLIPSE_SNI=/d' /etc/sshws/eclipse/params.env
+echo "ECLIPSE_SNI=$ECLIPSE_SNI" >> /etc/sshws/eclipse/params.env
 
 # A boring, real local page: anyone without the passphrase (including a prober) is transparently handed
 # this instead of any sign a tunnel exists.
-mkdir -p /var/www/veil-decoy
-if [[ ! -s /var/www/veil-decoy/index.html ]]; then
-    cat > /var/www/veil-decoy/index.html << 'HTML'
+mkdir -p /var/www/eclipse-decoy
+if [[ ! -s /var/www/eclipse-decoy/index.html ]]; then
+    cat > /var/www/eclipse-decoy/index.html << 'HTML'
 <!doctype html><html><head><meta charset="utf-8"><title>Welcome</title></head>
 <body><h1>It works!</h1><p>This is the default page for this server.</p></body></html>
 HTML
 fi
-cat > /etc/systemd/system/ws-veil-decoy.service << 'EOF'
+cat > /etc/systemd/system/ws-eclipse-decoy.service << 'EOF'
 [Unit]
-Description=VEIL decoy site (ordinary local web page) managed by the VPN panel
+Description=ECLIPSE decoy site (ordinary local web page) managed by the VPN panel
 After=network.target
 
 [Service]
 Type=simple
 User=nobody
-WorkingDirectory=/var/www/veil-decoy
+WorkingDirectory=/var/www/eclipse-decoy
 ExecStart=/usr/bin/python3 -m http.server 8877 --bind 127.0.0.1
 Restart=always
 RestartSec=3
@@ -9082,10 +9082,10 @@ NoNewPrivileges=true
 WantedBy=multi-user.target
 EOF
 
-if [[ ! -x /usr/local/bin/veil-server ]]; then
+if [[ ! -x /usr/local/bin/eclipse-server ]]; then
     apt-get install -y --no-install-recommends build-essential pkg-config >/dev/null 2>&1
-    veil_tmp=$(mktemp -d -p /var/tmp)
-    base64 -d > "$veil_tmp/veil-src.tar.gz" << 'VEIL_SRC_B64'
+    eclipse_tmp=$(mktemp -d -p /var/tmp)
+    base64 -d > "$eclipse_tmp/eclipse-src.tar.gz" << 'ECLIPSE_SRC_B64'
 H4sIAAAAAAAAA+xc63LbRpbObz1Fh1Mlgx4SEmVbztKWUx5Zu3b5prGUbGZlFdUEmiRGIIBFA6IZ
 W1X7EPuE+yT7ndMNoEFSjnOxd6fGSJVFAt2nT5/7aXyMv/PNZ792cd2/d4//4lr9y58H9+7s3rt/
 d3/3/h3cv39/78434t7nZ+2bb0pdyFyIb/I0LT427pee/4Ne/s6hzKepX6Tz+HOtQQrev3v3Rv3v
@@ -9675,58 +9675,58 @@ Gs6UgYldqtYZc6dL3s3a+E4ZWsQDyl7O1DTF+5sFDvACdyBJKjkgB/yADEypLmC3wSG6fvIr/K3a
 EiJzv2dILi7kbNixp+fJOF2k7HxV+62bmJidH9/j8/xFMb5pIa1Ry2uF+6hR6afXUW9QJbKJrv3r
 VJ9ef64/15/rz/Xn+nP9uf5cf64/15/rz/Xn+nP9uf5cf64/15/rz/Xn+nP9uf5cf64/15/rz/Xn
 +nP9uf5cf64/159P+fx/99DUngBYAgA=
-VEIL_SRC_B64
+ECLIPSE_SRC_B64
     (
-        cd "$veil_tmp" || exit 1
-        tar xzf veil-src.tar.gz || exit 1
-        export HOME=/root CARGO_HOME="$veil_tmp/cargo" RUSTUP_HOME="$veil_tmp/rustup"
+        cd "$eclipse_tmp" || exit 1
+        tar xzf eclipse-src.tar.gz || exit 1
+        export HOME=/root CARGO_HOME="$eclipse_tmp/cargo" RUSTUP_HOME="$eclipse_tmp/rustup"
         curl -fsSL -m 120 https://sh.rustup.rs -o rustup.sh || exit 1
         sh rustup.sh -y --no-modify-path --profile minimal --default-toolchain stable >/dev/null 2>&1 || exit 1
         export PATH="$CARGO_HOME/bin:$PATH"
         export CARGO_BUILD_JOBS=$BUILD_JOBS CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0
         (( BUILD_JOBS == 1 )) && export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-        nice -n 15 cargo build --release -p veil-server || exit 1
-        install -m 0755 target/release/veil-server /usr/local/bin/veil-server
-    ) >/tmp/veil-build.log 2>&1
-    rm -rf "$veil_tmp"
+        nice -n 15 cargo build --release -p eclipse-server || exit 1
+        install -m 0755 target/release/eclipse-server /usr/local/bin/eclipse-server
+    ) >/tmp/eclipse-build.log 2>&1
+    rm -rf "$eclipse_tmp"
 fi
 
-if [[ -x /usr/local/bin/veil-server ]]; then
-    cat > /usr/local/bin/veil-info << 'VI_EOF'
+if [[ -x /usr/local/bin/eclipse-server ]]; then
+    cat > /usr/local/bin/eclipse-info << 'VI_EOF'
 #!/bin/bash
-# Shows what to enter in the app: Settings > VEIL
-D=/etc/sshws/veil
+# Shows what to enter in the app: Settings > ECLIPSE
+D=/etc/sshws/eclipse
 . $D/params.env 2>/dev/null
-echo "VEIL server     : ${VEIL_SNI}:${VEIL_PORT}  (or this server's IP:${VEIL_PORT})"
-echo "Camouflage (SNI): ${VEIL_SNI}"
+echo "ECLIPSE server     : ${ECLIPSE_SNI}:${ECLIPSE_PORT}  (or this server's IP:${ECLIPSE_PORT})"
+echo "Camouflage (SNI): ${ECLIPSE_SNI}"
 echo "Passphrase      : $(cat $D/psk 2>/dev/null)"
-echo "Forwards to     : ${VEIL_TARGET}"
-if [[ "$VEIL_SNI" == "veil.local" ]]; then
+echo "Forwards to     : ${ECLIPSE_TARGET}"
+if [[ "$ECLIPSE_SNI" == "eclipse.local" ]]; then
     echo "Certificate pin : $(openssl x509 -in $D/fullchain.pem -outform der 2>/dev/null | openssl dgst -sha256 -hex | awk '{print $2}')"
     echo "(self-signed certificate: paste the pin above into the app's Certificate pin field)"
 else
-    echo "Certificate pin : (not needed - using the real certificate for ${VEIL_SNI})"
+    echo "Certificate pin : (not needed - using the real certificate for ${ECLIPSE_SNI})"
 fi
 VI_EOF
-    chmod 755 /usr/local/bin/veil-info
-    cat > /etc/systemd/system/ws-veil.service << 'EOF'
+    chmod 755 /usr/local/bin/eclipse-info
+    cat > /etc/systemd/system/ws-eclipse.service << 'EOF'
 [Unit]
-Description=VEIL server (TLS-camouflaged tunnel) managed by the VPN panel
-After=network-online.target ssh.service ws-veil-decoy.service
-Wants=ws-veil-decoy.service
+Description=ECLIPSE server (TLS-camouflaged tunnel) managed by the VPN panel
+After=network-online.target ssh.service ws-eclipse-decoy.service
+Wants=ws-eclipse-decoy.service
 
 [Service]
 Type=simple
 User=nobody
-RuntimeDirectory=ws-veil
+RuntimeDirectory=ws-eclipse
 RuntimeDirectoryMode=0700
-EnvironmentFile=-/etc/sshws/veil/params.env
+EnvironmentFile=-/etc/sshws/eclipse/params.env
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/veil/fullchain.pem /run/ws-veil/fullchain.pem
-ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/veil/privkey.pem /run/ws-veil/privkey.pem
-ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/veil/psk /run/ws-veil/psk
-ExecStart=/usr/local/bin/veil-server --listen 0.0.0.0:${VEIL_PORT} --target ${VEIL_TARGET} --fallback 127.0.0.1:8877 --psk-file /run/ws-veil/psk --cert /run/ws-veil/fullchain.pem --key /run/ws-veil/privkey.pem
+ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/eclipse/fullchain.pem /run/ws-eclipse/fullchain.pem
+ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/eclipse/privkey.pem /run/ws-eclipse/privkey.pem
+ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/eclipse/psk /run/ws-eclipse/psk
+ExecStart=/usr/local/bin/eclipse-server --listen 0.0.0.0:${ECLIPSE_PORT} --target ${ECLIPSE_TARGET} --fallback 127.0.0.1:8877 --psk-file /run/ws-eclipse/psk --cert /run/ws-eclipse/fullchain.pem --key /run/ws-eclipse/privkey.pem
 NoNewPrivileges=true
 Restart=always
 RestartSec=3
@@ -9736,19 +9736,19 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 EOF
     systemctl daemon-reload
-    systemctl enable --now ws-veil-decoy >/dev/null 2>&1
-    systemctl enable --now ws-veil >/dev/null 2>&1
-    if systemctl is-active --quiet ws-veil; then
-        VEIL_OK=1
-        echo -e "  Ready on port ${VEIL_PORT}, forwarding to ${VEIL_TARGET}. Run ${WHITE}veil-info${NC} for what to enter in the app."
+    systemctl enable --now ws-eclipse-decoy >/dev/null 2>&1
+    systemctl enable --now ws-eclipse >/dev/null 2>&1
+    if systemctl is-active --quiet ws-eclipse; then
+        ECLIPSE_OK=1
+        echo -e "  Ready on port ${ECLIPSE_PORT}, forwarding to ${ECLIPSE_TARGET}. Run ${WHITE}eclipse-info${NC} for what to enter in the app."
     else
-        echo -e "${RED}  VEIL failed to start (check: journalctl -u ws-veil). Re-run the installer to retry.${NC}"
+        echo -e "${RED}  ECLIPSE failed to start (check: journalctl -u ws-eclipse). Re-run the installer to retry.${NC}"
     fi
 else
-    echo -e "${RED}  The VEIL server could not be built (see /tmp/veil-build.log). Everything else is installed; re-run the installer to retry.${NC}"
+    echo -e "${RED}  The ECLIPSE server could not be built (see /tmp/eclipse-build.log). Everything else is installed; re-run the installer to retry.${NC}"
 fi
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
-    ufw allow "${VEIL_PORT}/tcp" >/dev/null 2>&1
+    ufw allow "${ECLIPSE_PORT}/tcp" >/dev/null 2>&1
 fi
 build_swap_off
 apt-get clean >/dev/null 2>&1
@@ -9884,10 +9884,10 @@ if [[ $WG_OK == 1 ]]; then
 else
     echo -e " WireGuard     : ${RED}not installed${NC} (re-run the installer)"
 fi
-if [[ $VEIL_OK == 1 ]]; then
-    echo -e " VEIL          : ${WHITE}ready${NC} (TCP ${VEIL_PORT} -> ${VEIL_TARGET}; app settings: veil-info or panel > VEIL Manager)"
+if [[ $ECLIPSE_OK == 1 ]]; then
+    echo -e " ECLIPSE          : ${WHITE}ready${NC} (TCP ${ECLIPSE_PORT} -> ${ECLIPSE_TARGET}; app settings: eclipse-info or panel > ECLIPSE Manager)"
 else
-    echo -e " VEIL          : ${RED}not installed${NC} (see /tmp/veil-build.log, re-run the installer)"
+    echo -e " ECLIPSE          : ${RED}not installed${NC} (see /tmp/eclipse-build.log, re-run the installer)"
 fi
 echo -e " Auto reboot   : ${WHITE}every 48 hours${NC} (turn off: ws-autoreboot off, or menu option 17)"
 echo -e " Ports / NS    : ${WHITE}panel > Settings, or menu option 14${NC}"
