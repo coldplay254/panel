@@ -36,7 +36,7 @@ cat_uninstaller() {
 #!/bin/bash
 set -u
 [[ $EUID -eq 0 ]] || { echo 'Run as root.'; exit 1; }
-echo 'Remove VPN Manager and EVERY protocol (SSH WS/TLS, Xray, OpenVPN, WireGuard, AmneziaWG, UDP Custom, SlowDNS, QUICStorm, EtherNova)?'
+echo 'Remove VPN Manager and EVERY protocol (SSH WS/TLS, Xray, OpenVPN, WireGuard, AmneziaWG, UDP Custom, SlowDNS, QUICStorm, EtherNova, VEIL)?'
 echo 'Linux accounts, OpenSSH, certificates and apt packages are retained. A private backup of all settings is saved first.'
 echo 'Existing VPN connections will disconnect. Use ordinary SSH or the VPS console.'
 read -r -p 'Type UNINSTALL to confirm: ' answer </dev/tty || exit 1
@@ -58,7 +58,7 @@ fi
 if [[ -f /opt/ethernova/vpn_server.config ]]; then
     cp -a /opt/ethernova/vpn_server.config "$backup/" || exit 1
 fi
-units=(ws-panel ws-xray ws-proxy ws-tls ws-connlimit ws-limit torrent-block udpgw ws-ovpn-udp ws-ovpn-tcp ws-ovpn-relay ws-ovpn-tls ws-ovpn-nat ws-slowdns ws-udpcustom ws-awg ws-wg ws-slipstream ws-ethernova)
+units=(ws-panel ws-xray ws-proxy ws-tls ws-connlimit ws-limit torrent-block udpgw ws-ovpn-udp ws-ovpn-tcp ws-ovpn-relay ws-ovpn-tls ws-ovpn-nat ws-slowdns ws-udpcustom ws-awg ws-wg ws-slipstream ws-ethernova ws-veil ws-veil-decoy)
 systemctl disable --now ws-autoreboot.timer torrent-block-watch.timer ws-udpcustom-watch.timer >/dev/null 2>&1
 rm -f /etc/systemd/system/ws-udpcustom-watch.timer /etc/systemd/system/ws-udpcustom-watch.service /etc/systemd/system/ws-autoreboot.timer /etc/systemd/system/ws-autoreboot.service /etc/systemd/system/torrent-block-watch.timer /etc/systemd/system/torrent-block-watch.service
 for unit in "${units[@]}"; do
@@ -103,6 +103,9 @@ for p, k in (("/etc/sshws/awg/params.env", "AWG_PORT"), ("/etc/sshws/wg/params.e
     v = env(p).get(k)
     if v:
         out.append(v + "/udp")
+v = env("/etc/sshws/veil/params.env").get("VEIL_PORT")
+if v:
+    out.append(v + "/tcp")
 c = j("/etc/sshws/udpcustom/config.json")
 if c.get("listen"):
     out.append(str(c["listen"]).lstrip(":") + "/udp")
@@ -126,8 +129,8 @@ rm -f /etc/security/limits.d/sshws.conf /etc/sysctl.d/99-sshws.conf /etc/letsenc
 if [[ $(readlink /usr/local/bin/menu) == /usr/local/bin/wsmenu ]]; then
     rm -f /usr/local/bin/menu || exit 1
 fi
-rm -f /etc/pam.d/ws-ovpn /etc/sysctl.d/99-sshws-ovpn.conf /etc/sysctl.d/99-sshws-awg.conf /etc/sysctl.d/99-sshws-wg.conf /etc/amnezia/amneziawg/awg0.conf /etc/wireguard/wg0.conf /usr/local/bin/{ws-autoreboot,slipstream-nat,slipstream-info,quicstorm-info,slipstream-server,ethernova-client,ethernova-guard,dnstt-server,wg-client,awg-client,udpcustom-info,udp-custom-server,awg-client,awg,awg-quick,amneziawg-go,slowdns-nat,ovpn-relay.py,ovpn-nat,ws-proxy.py,ws-limit,ws-connlimit,torrent-block,ssh-manager-panel.py,wsmenu} || exit 1
-rm -rf /usr/local/share/ssh-manager /usr/local/go-ws /etc/sshws /etc/amnezia /opt/ethernova || exit 1
+rm -f /etc/pam.d/ws-ovpn /etc/sysctl.d/99-sshws-ovpn.conf /etc/sysctl.d/99-sshws-awg.conf /etc/sysctl.d/99-sshws-wg.conf /etc/amnezia/amneziawg/awg0.conf /etc/wireguard/wg0.conf /usr/local/bin/{ws-autoreboot,slipstream-nat,slipstream-info,quicstorm-info,slipstream-server,ethernova-client,ethernova-guard,dnstt-server,wg-client,awg-client,udpcustom-info,udp-custom-server,awg-client,awg,awg-quick,amneziawg-go,slowdns-nat,ovpn-relay.py,ovpn-nat,ws-proxy.py,ws-limit,ws-connlimit,torrent-block,ssh-manager-panel.py,wsmenu,veil-server,veil-info} || exit 1
+rm -rf /usr/local/share/ssh-manager /usr/local/go-ws /etc/sshws /etc/amnezia /opt/ethernova /var/www/veil-decoy || exit 1
 id ethernova >/dev/null 2>&1 && userdel ethernova >/dev/null 2>&1
 if [[ -x /usr/local/bin/xray && ! -f /etc/systemd/system/xray.service && ! -f /etc/systemd/system/x-ui.service ]]; then
     read -r -p 'Also delete the Xray-core binary? [Y/n]: ' ans </dev/tty || ans=n
@@ -150,7 +153,7 @@ if [[ $# -gt 0 ]]; then
 fi
 
 # ---------- packages ----------
-echo -e "${YELLOW}[1/19] Installing packages...${NC}"
+echo -e "${YELLOW}[1/20] Installing packages...${NC}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y >/dev/null 2>&1
 apt-get install -y openssh-server stunnel4 openssl curl unzip python3 python3-qrcode python3-pil iproute2 iptables procps >/dev/null 2>&1 || {
@@ -160,7 +163,7 @@ apt-get install -y openssh-server stunnel4 openssl curl unzip python3 python3-qr
 mkdir -p /etc/sshws
 
 # ---------- ports ----------
-echo -e "${YELLOW}[2/19] Ports...${NC}"
+echo -e "${YELLOW}[2/20] Ports...${NC}"
 # WebSocket ports are chosen in the panel (SSH Manager > Ports); a re-run keeps them.
 # UDPGW is installed automatically on its fixed port (127.0.0.1:7300).
 systemctl stop ws-proxy ws-tls 2>/dev/null
@@ -198,7 +201,7 @@ else
 fi
 
 # ---------- certificate (used by the TLS port) ----------
-echo -e "${YELLOW}[3/19] Preparing TLS certificate...${NC}"
+echo -e "${YELLOW}[3/20] Preparing TLS certificate...${NC}"
 PEM=/etc/sshws/ssh-ws.pem
 CERT_TYPE="self-signed"
 LE_DIR="/etc/letsencrypt/live/${DOMAIN}"
@@ -257,7 +260,7 @@ if [[ $CERT_TYPE == "self-signed" ]]; then
 fi
 
 # ---------- sshd ----------
-echo -e "${YELLOW}[4/19] Configuring SSH...${NC}"
+echo -e "${YELLOW}[4/20] Configuring SSH...${NC}"
 # make sure password login is on (also in drop-in files)
 sed -i 's/^\s*PasswordAuthentication\s.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
 sed -i 's/^\s*PasswordAuthentication\s.*/PasswordAuthentication yes/' /etc/ssh/sshd_config.d/*.conf 2>/dev/null
@@ -269,7 +272,7 @@ grep -q '^UsePAM' /etc/ssh/sshd_config || sed -i '1i UsePAM yes' /etc/ssh/sshd_c
 touch /etc/sshws/users.db /etc/security/limits.d/sshws.conf
 
 # ---------- speed tuning ----------
-echo -e "${YELLOW}[5/19] Applying speed tuning (BBR, TCP buffers, SSH)...${NC}"
+echo -e "${YELLOW}[5/20] Applying speed tuning (BBR, TCP buffers, SSH)...${NC}"
 modprobe tcp_bbr 2>/dev/null
 echo tcp_bbr > /etc/modules-load.d/bbr.conf
 cat > /etc/sysctl.d/99-sshws.conf << 'EOF'
@@ -301,7 +304,7 @@ SSH_PORT=$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}')
 SSH_PORT=${SSH_PORT:-22}
 
 # ---------- udpgw ----------
-echo -e "${YELLOW}[6/19] Installing udpgw...${NC}"
+echo -e "${YELLOW}[6/20] Installing udpgw...${NC}"
 UDPGW_BIN=$(command -v badvpn-udpgw)
 
 build_udpgw() {
@@ -366,7 +369,7 @@ else
 fi
 
 # ---------- websocket proxy ----------
-echo -e "${YELLOW}[7/19] Installing the WebSocket proxy...${NC}"
+echo -e "${YELLOW}[7/20] Installing the WebSocket proxy...${NC}"
 cat > /usr/local/bin/ws-proxy.py << 'PY_EOF'
 #!/usr/bin/env python3
 # SSH WebSocket proxy - Script by Coldplay
@@ -567,7 +570,7 @@ systemctl daemon-reload
 systemctl disable ws-proxy ws-tls >/dev/null 2>&1   # the panel switches them on when a port is chosen
 
 # ---------- speed-limit helper ----------
-echo -e "${YELLOW}[8/19] Installing per-user limits and torrent blocking...${NC}"
+echo -e "${YELLOW}[8/20] Installing per-user limits and torrent blocking...${NC}"
 cat > /usr/local/bin/ws-limit << 'LIMIT_EOF'
 #!/bin/bash
 # Per-user speed limits for SSH tunnels - Script by Coldplay
@@ -1064,7 +1067,7 @@ systemctl disable rpcbind.service rpcbind.socket >/dev/null 2>&1
 systemctl mask rpcbind.service rpcbind.socket >/dev/null 2>&1
 
 # ---------- web panel ----------
-echo -e "${YELLOW}[9/19] Installing the VPN Manager web panel...${NC}"
+echo -e "${YELLOW}[9/20] Installing the VPN Manager web panel...${NC}"
 PANEL_OK=0
 PANEL_PASS=""
 if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)' 2>/dev/null; then
@@ -1864,7 +1867,7 @@ class Stats(threading.Thread):
                   ("ws-xray", "Xray-core", ["ws-xray"]),
                   ("torrent-block", "Torrent blocking", ["torrent-block"])]
         for _u, _l in (("ws-ovpn-udp", "OpenVPN UDP"), ("ws-ovpn-tcp", "OpenVPN TCP"), ("ws-udpcustom", "UDP Custom"), ("ws-awg", "AmneziaWG"),
-                       ("ws-wg", "WireGuard"), ("ws-ethernova", "EtherNova")):
+                       ("ws-wg", "WireGuard"), ("ws-ethernova", "EtherNova"), ("ws-veil", "VEIL")):
             if unit_exists(_u):
                 wanted.append((_u, _l, [_u]))
         for _u, _l, _st in (("ws-slowdns", "SlowDNS", sdns_load), ("ws-slipstream", "QUICStorm", ss_load)):
@@ -3026,6 +3029,10 @@ WGC = {
     "ethernova": {"tool": "/usr/local/bin/ethernova-client", "unit": "ws-ethernova", "dir": "/etc/sshws/ethernova", "label": "EtherNova", "iface": ""},
 }
 CLIENT_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+VEIL_DIR = os.path.join(SSHWS_DIR, "veil")
+VEIL_PARAMS = os.path.join(VEIL_DIR, "params.env")
+VEIL_TARGET_RE = re.compile(r"^[A-Za-z0-9.\-]+:\d{1,5}$")
+VEIL_LOCK = threading.RLock()
 
 
 def env_file(path):
@@ -3153,6 +3160,76 @@ def ss_overview():
             "active": inst and unit_active(SS_UNIT), "cert": ss_cert_pem() if inst else "",
             "fingerprint": ss_fingerprint() if inst else "", "host": info["host"], "ip": info["ip"],
             "ssh_port": SSH_PORT, "internal": SS_INTERNAL, "records": dns_records(st["domain"], info["ip"])}
+
+
+# ---- VEIL (TLS-camouflaged tunnel; this project's own protocol, not a third-party one)
+def veil_installed():
+    return os.path.exists("/usr/local/bin/veil-server") and unit_exists("ws-veil")
+
+
+def veil_load():
+    env = env_file(VEIL_PARAMS)
+    return {"port": env.get("VEIL_PORT", ""), "target": env.get("VEIL_TARGET", ""), "sni": env.get("VEIL_SNI", "")}
+
+
+def veil_fingerprint():
+    rc, out = run(["openssl", "x509", "-in", os.path.join(VEIL_DIR, "fullchain.pem"), "-noout", "-fingerprint", "-sha256"], timeout=10)
+    return out.split("=", 1)[1].strip().replace(":", "").lower() if rc == 0 and "=" in out else ""
+
+
+def veil_validate(body):
+    target = str(body.get("target", "") or "").strip()
+    if not VEIL_TARGET_RE.match(target):
+        raise ApiError("Enter the forwarding target as host:port, for example 127.0.0.1:22")
+    try:
+        port = int(body.get("port") or 443)
+    except (TypeError, ValueError):
+        raise ApiError("The port must be a number")
+    if not 1 <= port <= 65535:
+        raise ApiError("Port must be from 1 to 65535")
+    return {"target": target, "port": str(port)}
+
+
+def veil_apply(st):
+    with VEIL_LOCK:
+        if not veil_installed():
+            raise ApiError("VEIL is not installed. Re-run the installer (it needs Rust to build the server).")
+        old = veil_load()
+        os.makedirs(VEIL_DIR, mode=0o700, exist_ok=True)
+        sni = old.get("sni") or "veil.local"
+        atomic_write(VEIL_PARAMS, f"VEIL_PORT={st['port']}\nVEIL_TARGET={st['target']}\nVEIL_SNI={sni}\n", 0o600)
+        run(["systemctl", "daemon-reload"], timeout=20)
+        run(["systemctl", "restart", "ws-veil"], timeout=40)
+        if ufw_active() and old.get("port") != st["port"]:
+            if old.get("port"):
+                run(["ufw", "delete", "allow", old["port"] + "/tcp"], timeout=15)
+            run(["ufw", "allow", st["port"] + "/tcp"], timeout=15)
+        log("VEIL applied: port " + st["port"] + " -> " + st["target"])
+
+
+def veil_save_settings(body):
+    veil_apply(veil_validate(body))
+
+
+def veil_regen_psk():
+    with VEIL_LOCK:
+        if not veil_installed():
+            raise ApiError("VEIL is not installed")
+        atomic_write(os.path.join(VEIL_DIR, "psk"), secrets.token_urlsafe(18) + "\n", 0o600)
+        if unit_active("ws-veil"):
+            run(["systemctl", "restart", "ws-veil"], timeout=40)
+
+
+def veil_overview():
+    st = veil_load()
+    inst = veil_installed()
+    info = panel_info()
+    self_signed = (st["sni"] or "veil.local") == "veil.local"
+    return {"ok": True, "installed": inst, "active": inst and unit_active("ws-veil"), "port": st["port"],
+            "target": st["target"], "sni": st["sni"] or info["domain"], "self_signed": self_signed,
+            "psk": read_text(os.path.join(VEIL_DIR, "psk")).strip() if inst else "",
+            "fingerprint": veil_fingerprint() if inst and self_signed else "",
+            "host": info["host"], "ip": info["ip"]}
 
 
 # ---- UDP Custom (read-only view of its config)
@@ -3316,6 +3393,13 @@ def _protocols_status():
             enp.append(_pe(enenv["EN_UDP"], "udp", "EtherNova UDP"))
     add("ethernova", "EtherNova", en_inst, en_inst and unit_active(enw["unit"]), enp, "ethernova",
         detail="Fast VPN with user accounts" + (f" · {wgc_count('ethernova')} users" if en_inst else ""))
+
+    ve = env_file("/etc/sshws/veil/params.env")
+    ve_inst = os.path.exists("/usr/local/bin/veil-server") and unit_exists("ws-veil") and bool(ve.get("VEIL_PORT"))
+    vep = [_pe(ve["VEIL_PORT"], "tcp", "VEIL (forwards to " + ve.get("VEIL_TARGET", "?") + ")")] if ve_inst else []
+    add("veil", "VEIL", ve_inst, ve_inst and unit_active("ws-veil"), vep, "veil",
+        detail=(ve.get("VEIL_SNI", "") + " · real certificate" if ve.get("VEIL_SNI") and ve.get("VEIL_SNI") != "veil.local"
+                else "self-signed certificate (pin via veil-info)") if ve_inst else "Not installed")
     return out
 
 
@@ -3377,9 +3461,9 @@ def report_text():
 # ---- backup of every protocol (files are stored base64 inside the same JSON as the users)
 BACKUP_ITEMS = [(os.path.join(SSHWS_DIR, n), False) for n in
                 ("xray.json", "xray-config.json", "xray-usage.json", "ovpn.json", "slowdns.json", "slipstream.json")] + \
-               [(os.path.join(SSHWS_DIR, n), True) for n in ("ovpn", "slowdns", "slipstream", "udpcustom", "awg", "wg", "ethernova")] + \
+               [(os.path.join(SSHWS_DIR, n), True) for n in ("ovpn", "slowdns", "slipstream", "udpcustom", "awg", "wg", "ethernova", "veil")] + \
                [("/etc/amnezia/amneziawg/awg0.conf", False), ("/etc/wireguard/wg0.conf", False), ("/opt/ethernova/vpn_server.config", False)]
-BACKUP_RESTART = ("ws-xray", "ws-ovpn-udp", "ws-ovpn-tcp", "ws-ovpn-relay", "ws-ovpn-tls", "ws-udpcustom", "ws-awg", "ws-wg")
+BACKUP_RESTART = ("ws-xray", "ws-ovpn-udp", "ws-ovpn-tcp", "ws-ovpn-relay", "ws-ovpn-tls", "ws-udpcustom", "ws-awg", "ws-wg", "ws-veil")
 BACKUP_FILE_MAX = 524288
 BACKUP_TOTAL_MAX = 12 * 1024 * 1024
 
@@ -4367,6 +4451,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_reply(ss_overview())
             if rel == "/udpcustom":
                 return self.json_reply(udpc_overview())
+            if rel == "/veil":
+                return self.json_reply(veil_overview())
             if rel == "/protocols":
                 prs = protocols_status()
                 return self.json_reply({"ok": True, "protocols": [{k: v for k, v in p.items() if k != "ports"} for p in prs],
@@ -4427,6 +4513,12 @@ class Handler(BaseHTTPRequestHandler):
             if rel == "/slipstream/regen-cert":
                 ss_regen()
                 return self.json_reply(ss_overview())
+            if rel == "/veil":
+                veil_save_settings(self.read_json())
+                return self.json_reply(veil_overview())
+            if rel == "/veil/regen-psk":
+                veil_regen_psk()
+                return self.json_reply(veil_overview())
             if rel == "/wgc":
                 return self.json_reply(wgc_api(self.read_json()))
             if rel == "/ovpn/ports":
@@ -5351,6 +5443,7 @@ const PAGES = {
   ethernova: { title: 'EtherNova Manager', icon: 'p_ethernova', render: (r) => pageWgc(r, 'ethernova') },
   slipstream: { title: 'QUICStorm Manager', icon: 'p_quicstorm', render: pageSlipstream },
   slowdns: { title: 'SlowDNS Manager', icon: 'p_slowdns', render: pageSlowdns },
+  veil: { title: 'VEIL Manager', icon: 'server', render: pageVeil },
   backup: { title: 'Backup & Restore', icon: 'backup', render: pageBackup },
   settings: { title: 'Settings', icon: 'settings', render: pageSettings },
 };
@@ -5488,8 +5581,8 @@ async function pageDashboard(root) {
 const STATE_TEXT = { active: 'Running', off: 'Stopped', unset: 'Not configured', missing: 'Not installed' };
 
 function protocolCards(list) {
-  const icons = { ssh: 'p_ssh', xray: 'p_xray', openvpn: 'p_openvpn', wireguard: 'p_wireguard', amneziawg: 'p_amneziawg', udpcustom: 'p_udpcustom', slowdns: 'p_slowdns', slipstream: 'p_quicstorm', ethernova: 'p_ethernova' };
-  const tints = { ssh: '#60a5fa', xray: '#00d9ff', openvpn: '#ff983d', wireguard: '#ef5350', amneziawg: '#ff7043', udpcustom: '#ffca28', slowdns: '#00e69a', slipstream: '#26c6da', ethernova: '#7c4dff' };
+  const icons = { ssh: 'p_ssh', xray: 'p_xray', openvpn: 'p_openvpn', wireguard: 'p_wireguard', amneziawg: 'p_amneziawg', udpcustom: 'p_udpcustom', slowdns: 'p_slowdns', slipstream: 'p_quicstorm', ethernova: 'p_ethernova', veil: 'server' };
+  const tints = { ssh: '#60a5fa', xray: '#00d9ff', openvpn: '#ff983d', wireguard: '#ef5350', amneziawg: '#ff7043', udpcustom: '#ffca28', slowdns: '#00e69a', slipstream: '#26c6da', ethernova: '#7c4dff', veil: '#ab47bc' };
   return h('div', { class: 'proto-grid' }, list.map((p) =>
     h('a', { class: 'proto', href: '#/' + p.page },
       h('div', { class: 'pico', style: tints[p.key] ? 'color:' + tints[p.key] : '' }, icon(icons[p.key] || 'server')),
@@ -5582,6 +5675,43 @@ async function pageUdpc(root) {
   root.replaceChildren(h('div', { class: 'card' }, h('div', { class: 'port-head' }, cardTitle('activity', 'UDP Custom server'), stateBadge(d.active ? 'active' : 'off')),
     copyRow('Server host', d.host), copyRow('Port range', d.range), copyRow('Server listens on UDP', d.listen), copyRow('Password', d.password), copyRow('Forwards to', d.target),
     h('p', { class: 'hint', text: 'In the app choose UDP Custom, enter the host, the port range and this password, then sign in with an SSH account. Shell: udpcustom-info' })));
+}
+
+/* ------------------------------------------------------------------ VEIL */
+
+async function pageVeil(root) {
+  const d = await api('/veil');
+  if (!d.installed) {
+    root.replaceChildren(h('div', { class: 'card' }, cardTitle('server', 'VEIL'),
+      h('p', { text: 'VEIL is not installed. The installer builds it with Rust (this project\'s own protocol, native/veil). Build log: /tmp/veil-build.log. Re-run the installer to retry.' })));
+    return;
+  }
+  const target = h('input', { class: 'input mono', placeholder: '127.0.0.1:22', spellcheck: 'false', autocapitalize: 'none' });
+  target.value = d.target || '';
+  const port = h('input', { class: 'input', type: 'number', min: '1', max: '65535', inputmode: 'numeric' });
+  port.value = d.port || '443';
+  const save = h('button', { class: 'btn btn-primary', type: 'button' }, icon('server'), 'Apply');
+  save.addEventListener('click', async () => {
+    save.disabled = true;
+    try { await api('/veil', { method: 'POST', body: { target: target.value.trim(), port: port.value } }); toast('VEIL applied', 'good'); await pageVeil(root); }
+    catch (e) { toast(e.message, 'bad'); save.disabled = false; }
+  });
+  const regen = h('button', { class: 'btn btn-danger', type: 'button' }, icon('refresh'), 'New passphrase');
+  regen.addEventListener('click', async () => {
+    if (!(await confirmBox('New passphrase', 'Clients using the old passphrase can no longer connect until they are updated.', 'Create', true))) return;
+    try { await api('/veil/regen-psk', { method: 'POST' }); toast('New passphrase created', 'good'); await pageVeil(root); } catch (e) { toast(e.message, 'bad'); }
+  });
+  root.replaceChildren(
+    h('div', { class: 'card' }, h('div', { class: 'port-head' }, cardTitle('server', 'VEIL server'), stateBadge(d.active ? 'active' : 'off')),
+      h('p', { class: 'hint', text: 'SSH or Xray carried inside a real TLS connection to a real certificate, with a short authenticated step inside that tunnel. Anyone without the passphrase is handed to an ordinary local web page instead of any sign a tunnel exists.' }),
+      copyRow('Server', `${d.host}:${d.port}`), copyRow('Camouflage domain (SNI)', d.sni), copyRow('Passphrase', d.psk),
+      d.self_signed ? copyRow('Certificate pin (self-signed)', d.fingerprint) : h('p', { class: 'hint', text: 'Using the real certificate for ' + d.sni + ' — no pin needed in the app.' }),
+      h('p', { class: 'hint', text: 'In the app choose VEIL, enter the server, domain and passphrase above, then sign in with an SSH account (or point an Xray profile at it).' })),
+    h('div', { class: 'card section-gap' }, cardTitle('settings', 'Change port / forwarding target'),
+      h('div', { class: 'field' }, h('label', { text: 'Public port' }), port),
+      h('div', { class: 'field' }, h('label', { text: 'Forwards to (host:port)' }), target),
+      h('p', { class: 'hint', text: 'Point this at an SSH port for SSH over VEIL, or at a local Xray inbound\'s port to carry Xray/V2Ray over VEIL instead.' }),
+      h('div', { class: 'btn-row' }, save, regen)));
 }
 
 /* ------------------------------------------------------------------ Slipstream */
@@ -6575,7 +6705,7 @@ else
 fi
 
 # ---------- menu ----------
-echo -e "${YELLOW}[10/19] Installing menu...${NC}"
+echo -e "${YELLOW}[10/20] Installing menu...${NC}"
 cat_uninstaller > /usr/local/bin/ws-uninstall
 chmod 700 /usr/local/bin/ws-uninstall
 
@@ -7079,7 +7209,7 @@ service_status() {
     echo
     local s
     local svcs=(ws-proxy ws-tls ssh udpgw ws-connlimit ws-panel ws-xray)
-    for s in ws-ovpn-udp ws-ovpn-tcp ws-slowdns ws-udpcustom ws-awg ws-wg ws-slipstream ws-ethernova; do
+    for s in ws-ovpn-udp ws-ovpn-tcp ws-slowdns ws-udpcustom ws-awg ws-wg ws-slipstream ws-ethernova ws-veil ws-veil-decoy; do
         [[ -f /etc/systemd/system/$s.service ]] && svcs+=("$s")
     done
     for s in "${svcs[@]}"; do
@@ -7165,7 +7295,7 @@ MENU_EOF
 chmod +x /usr/local/bin/wsmenu
 
 # ---------- OpenVPN ----------
-echo -e "${YELLOW}[11/19] Installing OpenVPN...${NC}"
+echo -e "${YELLOW}[11/20] Installing OpenVPN...${NC}"
 OVPN_OK=0
 if apt-get install -y openvpn openssl iptables >/dev/null 2>&1 && command -v openvpn >/dev/null 2>&1 \
    && [[ -f /usr/local/bin/ssh-manager-panel.py ]]; then
@@ -7518,7 +7648,7 @@ else
 fi
 
 # ---------- Xray-core ----------
-echo -e "${YELLOW}[12/19] Installing Xray-core...${NC}"
+echo -e "${YELLOW}[12/20] Installing Xray-core...${NC}"
 XRAY_OK=0
 if [[ -x /usr/local/bin/xray ]]; then
     XRAY_OK=1
@@ -7534,7 +7664,7 @@ else
     rm -f /tmp/xray-install.sh
 fi
 
-echo -e "${YELLOW}[13/19] Setting up the Xray inbound manager...${NC}"
+echo -e "${YELLOW}[13/20] Setting up the Xray inbound manager...${NC}"
 XRAY_VER=""
 if [[ $XRAY_OK == 1 ]]; then
     systemctl disable --now xray >/dev/null 2>&1      # the installer's own service is not used
@@ -7578,7 +7708,7 @@ build_swap_off() {
 }
 trap build_swap_off EXIT
 
-echo -e "${YELLOW}[14/19] Installing SlowDNS (dnstt)...${NC}"
+echo -e "${YELLOW}[14/20] Installing SlowDNS (dnstt)...${NC}"
 build_swap_on
 SDNS_OK=0
 if [[ ! -x /usr/local/bin/dnstt-server && -f /usr/local/bin/ssh-manager-panel.py ]]; then
@@ -7741,7 +7871,7 @@ public_host() {
 }
 
 # ---------- UDP Custom (udp_custom server) ----------
-echo -e "${YELLOW}[15/19] Installing UDP Custom...${NC}"
+echo -e "${YELLOW}[15/20] Installing UDP Custom...${NC}"
 UDPC_OK=0
 UDPC_COMMIT=1a2fd5e331ba864d65860a4b9d65ef83122eee26
 UDPC_LISTEN=36712
@@ -7943,7 +8073,7 @@ else
 fi
 
 # ---------- AmneziaWG (amneziawg-go + amneziawg-tools) ----------
-echo -e "${YELLOW}[16/19] Installing AmneziaWG...${NC}"
+echo -e "${YELLOW}[16/20] Installing AmneziaWG...${NC}"
 AWG_OK=0
 AWG_GO_COMMIT=08fe3d33bbb116be09a6183d02609311b8b0c9e8
 AWG_TOOLS_COMMIT=ee0f0a9aa34ff0a0da4b3433b9512781cfe02843
@@ -8157,7 +8287,7 @@ else
 fi
 
 # ---------- QUICStorm (QUIC over DNS) server ----------
-echo -e "${YELLOW}[17/19] Installing QUICStorm (QUIC over DNS)...${NC}"
+echo -e "${YELLOW}[17/20] Installing QUICStorm (QUIC over DNS)...${NC}"
 SS_OK=0
 SS_COMMIT=7de506b222c83ae97a19a618e33fe26899af1bd5
 # remove lines an earlier run of the Rust installer left in shell startup files (they pointed at a deleted temp folder)
@@ -8275,7 +8405,7 @@ build_swap_off
 apt-get clean >/dev/null 2>&1
 
 # ---------- WireGuard (kernel module + wireguard-tools) ----------
-echo -e "${YELLOW}[18/19] Installing WireGuard...${NC}"
+echo -e "${YELLOW}[18/20] Installing WireGuard...${NC}"
 WG_OK=0
 WG_PORT=51821
 WG_NET=10.77.77
@@ -8445,7 +8575,7 @@ else
 fi
 
 # ---------- EtherNova (VPN server with its own user accounts) ----------
-echo -e "${YELLOW}[19/19] Installing EtherNova...${NC}"
+echo -e "${YELLOW}[19/20] Installing EtherNova...${NC}"
 EN_OK=0
 EN_TCP=992
 EN_UDP=1195
@@ -8886,6 +9016,630 @@ EOF
     fi
 fi
 
+# ---------- VEIL (TLS-camouflaged tunnel; this project's own protocol) ----------
+echo -e "${YELLOW}[20/20] Installing VEIL (TLS-camouflaged tunnel)...${NC}"
+VEIL_OK=0
+veil_port_free() { ! ss -H -lnt "sport = :$1" 2>/dev/null | grep -q .; }
+mkdir -p /etc/sshws/veil
+chmod 700 /etc/sshws/veil
+if [[ -s /etc/sshws/veil/params.env ]]; then
+    . /etc/sshws/veil/params.env
+else
+    VEIL_PORT=443
+    while ! veil_port_free "$VEIL_PORT"; do VEIL_PORT=$((VEIL_PORT + 1)); done
+    VEIL_TARGET=127.0.0.1:${SSH_PORT:-22}
+fi
+cat > /etc/sshws/veil/params.env << ENV
+VEIL_PORT=$VEIL_PORT
+VEIL_TARGET=$VEIL_TARGET
+ENV
+if [[ ! -s /etc/sshws/veil/psk ]]; then
+    openssl rand -base64 24 > /etc/sshws/veil/psk
+    chmod 600 /etc/sshws/veil/psk
+fi
+# Prefer the real Let's Encrypt certificate already issued for $DOMAIN (so clients do normal certificate
+# validation, no pin needed); fall back to a self-signed certificate, same as QUICStorm's own certificate.
+if [[ -n $DOMAIN && -f $LE_DIR/fullchain.pem && -f $LE_DIR/privkey.pem ]]; then
+    ln -sf "$LE_DIR/fullchain.pem" /etc/sshws/veil/fullchain.pem
+    ln -sf "$LE_DIR/privkey.pem" /etc/sshws/veil/privkey.pem
+    VEIL_SNI=$DOMAIN
+else
+    VEIL_SNI=veil.local
+    if [[ ! -s /etc/sshws/veil/fullchain.pem || ! -s /etc/sshws/veil/privkey.pem ]]; then
+        rm -f /etc/sshws/veil/fullchain.pem /etc/sshws/veil/privkey.pem
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj "/CN=veil.local" \
+            -keyout /etc/sshws/veil/privkey.pem -out /etc/sshws/veil/fullchain.pem >/dev/null 2>&1
+        chmod 600 /etc/sshws/veil/privkey.pem; chmod 644 /etc/sshws/veil/fullchain.pem
+    fi
+fi
+sed -i '/^VEIL_SNI=/d' /etc/sshws/veil/params.env
+echo "VEIL_SNI=$VEIL_SNI" >> /etc/sshws/veil/params.env
+
+# A boring, real local page: anyone without the passphrase (including a prober) is transparently handed
+# this instead of any sign a tunnel exists.
+mkdir -p /var/www/veil-decoy
+if [[ ! -s /var/www/veil-decoy/index.html ]]; then
+    cat > /var/www/veil-decoy/index.html << 'HTML'
+<!doctype html><html><head><meta charset="utf-8"><title>Welcome</title></head>
+<body><h1>It works!</h1><p>This is the default page for this server.</p></body></html>
+HTML
+fi
+cat > /etc/systemd/system/ws-veil-decoy.service << 'EOF'
+[Unit]
+Description=VEIL decoy site (ordinary local web page) managed by the VPN panel
+After=network.target
+
+[Service]
+Type=simple
+User=nobody
+WorkingDirectory=/var/www/veil-decoy
+ExecStart=/usr/bin/python3 -m http.server 8877 --bind 127.0.0.1
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+if [[ ! -x /usr/local/bin/veil-server ]]; then
+    apt-get install -y --no-install-recommends build-essential pkg-config >/dev/null 2>&1
+    veil_tmp=$(mktemp -d -p /var/tmp)
+    base64 -d > "$veil_tmp/veil-src.tar.gz" << 'VEIL_SRC_B64'
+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
+BxJuEUfoE/SVDWRwLV8xf10WeGnjsvG8Z0bzrix/r3je+W0zg0GUNujblifyuRtOACWhH1HFGPw1z+EsLQiwkoaFdF6ufGr/4K38
+xTu7FPdY2v+iK0haV4hjF+3/tVL8/9tr9+79L3XnCvsw9/k33/9z1x8Blq8ICb58/e+sbawv1v86nrnrD031H7j+7TuL9b+Op7T+
+7Al7tW18+fpv3F5brP+1PLPXXzyhr6qNrzj/b99rL9b/Op7Z68+RPq+sja9Y/43bG4v1v46ntP64OrviNrDAd2/fnr/+6/eK9H/t
+3sL+71oe2u6ch8HQfPF/Waj9/l2e0v6/QrnPPF/F/y3O/2t5Zq9/8JHdPq6ojYvo/8bd0vl/787C/+taHnF2GCbWRkpCGtEPGgca
+UONulVCjsqyeIJdd+UZveZXNf7UTD18QwobSN2E91ShOYG8dRmqnXojHJR6rSO0ivjSwpI4HbBrArcJ8jI6nKFHVqZsqcVS0dNMW
+sKNahyrfar6O/QP88M/FwVZ4ivtfjLuuto0L+b92if7fubvY/9fykKg3OQrSxb74N33c/Y87pqvW/eH5cv5v/d7txf3PtTzl9eeo
+0+kkHDcnydW0cT79b6/du1vM/3pnY8H/Xc8DRgkY0AUGdDoDxEPtdD79gn9fnI6DutoPkiSMo4fGE6Wufn658+vui/2zzUqh9rEf
+9ZNj/x0g9IZwmeoyZ1hXkrW18JvYlFILqZ+Gvcd9eKekp2Wwk2A89E87nef8718ReG2zUll+DXw9qAwktErXNt6lH7o8kK7FZfZc
+gsnlkDjKULektgpNY/zxqDv2k2R8PPGToHro6Zhk6jjGJf0h85+nYHjHw8CrbVqgiOS9pdrde2tr3TX5M717e7NiC8iEUBl3Zqo3
+TWfqgODA06XG/ukw9vu2WlO/aPaGcRRUa7qB3Iy6QG/m4UgrzeDjmMZUhTVa2JfMjnAHk+pezem1AKbm3RWsOv3U78fTQ1uomb0r
+lXsXnCZZQQmVUy10shmMiXVHgnKAKM+JhqEnxMDIGjX9b7XUz/BmTEJEMOAR9mmEH4LM/QmgJOwVrXkwSbvB+xtVp5lmbz1p0g91
+t//mpe7ZnJrJeq9cU788vybAJ/4wLTeKtxe3Wq5r3rorO5raCU3jrl3n4nbvdKLgpNg9Z00AxuBGECRd+joXSmE4pjdwuaqGdaWX
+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
+GVzLV8xflwVe2rhsPO+Z0bwry98rnnd+18xgEKUN+rbliXzuhhNASehHVDEEf81zOEsLAqykYSGdlyuf2j94K3/xzi7FPZb3vygL
+ktbV4dhF+3+tFP//9kZ743+pO1fXhfnPv/n+n7/+iLB8NUjw5et/Z/323cX6X8czf/2hqv7j1n+jvVj/63jK68+usFfaxpev/8bd
+9cX6X8szZ/3FFfqK2viK8//e2p3F+l/HM2f9OdTnVbXxFet/5869xfpfx1Nef9ydXW0bWOC7t2/PX//1e0X6v7G2sP+7lod2O+dh
+MCRf/F8War9/l6e8/69O7jPP1/B/7cX5fy3PnPUPPrLfx9W0cRH937hbkv/a9xb+X9fyiLPDMLE2UhLSiH7QKNCAGnerhBmVZfUE
+uezKN3rLq2z+q514+IIQNpS+CeupRnECe+swUjv1Qjwu8VhFahfxpYEldTxg0wBuFeZjdDxFiapO3VSJo6Klm7aAHdU6VPlW83Xs
+H+CHfy4OtsJT2v9i3XWlbVzI/7VL/D8+L/b/NTwk6U2OgnSxL/5Nn9z+xyXTFev+8HwF/9e+u7j/uZZnxvoP43gMi5PmJLmaNs6n
+/7TyJfp/Z2N9Y0H/r+NptW6oXxC0Poj6sKfniOscsCpSBhE6nKvKHxI7Nhw0EnaaVb1gAvcZ+fDiyX4FkI79qJ8c++8C++Vvu4+f
+KH+KS23nG9t50VcJMQ7ngFNcxh+zAT1DgssBMsmOTpX394kPdvEQUdM8SQctWWDV//s//1eNh9MEvCW7eCA+CDy2Iu01A1DWv+Rk
+EnPM1yQ5iSd9iXeFLLW+9gBEDzMvIYQ7x+gZRig+fLB+YwczuCseG9cXbB5qj/Mg4TBtVirgP5O03+lEQdrp7McIqP6g359sZl/S
+cBR0Og+1A+Gm1JkQOg6TTmf8LuRkLPTjpx2aaXE7Cx4Gk7p6Ngk/0M/P3vWSH38NTundmYBN43dh3Ongz6cHyWnUe05d3v1Iy8S/
+vZqEaUC/5ktzB1/0xk9CGmEUTHIfpY/4O56muougF12mF9TMZBp1e8OQE7vjZ1mXutrhd3ti9VdX+/xa/0rtVwYRI1NXkKlaU41t
+Vc0P9P4qLEDC3vasETsfX09/3FQb6wfwTYNR7ZBkBiCn2lKT3lEQdTqS7TwNuhKqreu2/CHo3XjtMQ0E2jfZjclrpnEXoeGio2rt
+oNacRicTf1ytbeYa6MKha4t/bPJf9Hu11uwN4yhwy74LTnXR8jg6HYhXVa6OcmM/nDQRbtgfhv8ddBmiBsWIc+yv06w/DI+orzSt
+9Oudu2dZU6OpeHxwa/IVK3xiuiPfmuI5UTWDaPoJ8qLZlgCpz00QFF1lEEbcJXdgaG1MYtyWer2mF0E+0stmLx6fdjG4bjIMe0H1
+pkDU1W3bdTM9ddSqwY3QB7IqYMjYP4m62O8arwRPst3krPhQoy91xkHmTucwjPpVr71+r7lG/7U7a16t6Z/4YTpjUX2A3LKgBBe6
+eFst4oDeH9zDqnSYQ85+srbdIJ7Or6aNKiYtoRHUVbfmNub3esE4rc7unXkubtZtC00dTgfUCmM5r9Httf+4e7BZLl7urXnEeRdd
+bsJBp3pTg9U9nVMLz9676lpNfVa7k0kVg90msplOJ1H9vBoRF5wPFE+rpXZxCoA8q+l4HEwaPYlmlehoccBd+GimwXB4EShxr0PU
+Q6bedDolJwGcTKsfkmbuKKg1z4UF18FD6DXMFL1uNqODC8aC57AJ8+ou523o8ngwnOLiF5+zc7+GA1mzE1D9Lg2getP0yOBYmHSD
+yaRau0QPZeG+tj+zv5Tf5t+cOeOXL+YNtuQMSmGWaUEt5Lk8taBd8ECzeGFqAsfxLBo+buwfBZsSm/YkkHg+xAN8CGaBcrcMO3xy
+1DwxEjUB3IrVMNoujbCAs4few92dvf9S+49f7Krnu/vP9p7u776JzLJsfiHCLL82jA0RiIMMf8CgwjcarEdfMzRd5vGCpEuf8POw
+K/Sh6jIaVWGD6QyT8wsjcPmaDF2kcldjzYyjzR0RKlhszlUp4bipZuvJh+5VoLgGZTqQB3wewvcn8bhaKF/bBG4w5kwCfCPuqtUP
+kx7COkgmxQFcOBFftDSaeJwmYGlcPtLdPtxGx+2wy8JlB46sQsddjdkFzTx38uswuzBEivHxhGh2Rx16OoqxOo5h1nvIGutTqMiJ
+92TOkk5jtzazQr1jP6QB8EGNFwfZd0KuDv5qIq6WqXg2g7JkDHjVmbZanggJS58Mg2BcNcKHcKHdUTikiay219ZqZbTSm+Iq0MqA
+svgDLjoP/kLkKpSvlXuqUSYnieQoLhowiFPq0uyFdvDrEsiWRGFHnStbXBUKEekhctNNhOOnM28UVEGOzscVGXTVma8rwhWcWv54
+3IUgTktQkDT3ObFKp6PF9Gpp7mt2XAI5+zWPCKaJ3HmBcA+xUSWwsHoOJs7ikO/ePsgKcPdF/C3OQBL0kuqdWj3rRp49nj+K4OMY
+4/YAWCLw4Dsn2uKLskkwHp56tbnDThJQjOD9jYylqxPSPNp98mRPvXj0fO/lXx+x4sWjGueceqwP6WaY1+XY5blzz9DJqN+lf+Wd
+JYhaKbI4EL/2QPxTH3NWbDIKtcXZ9n3PNuKeXuU1mLG4xUp5Yt2Re7LQkT/zKeiroymCFvXPRbF/z7OPkOFnms1GMKAzAzsd7m1G
+w86qD4TDUVUTuE3CMyUsDNM6x0lQM3B0XFYcPQOJKYr8DThS1RAQN5XOGHICNXzC4RdY/GSXOBB2A8kGM+KTpWHxNKFVhKt2pJM6
+9DjyVBa5ZUqTMcxQF3LgzLMddiWw8hB8pao/ebMX4NwznQ7cHiHJ9Z/s4mRo7ibYqxIL4WVLuisT7evMFLt7v6hqxPFQa0qzBjCJ
+YZfDKBBxHHcgHJYDEd0MIJlpnbtV0sdjNLQSgbm1cFReq4k47PeF9ZCVEL2fmayMZFgdncOHRHW1VleeDJ/AUMfr6igmvPzU+enM
+q6tM95RtXKgFgyKkoPkO1BapaXFJgr3DqV1/pbedzo6dveeYCLPHicn5o+/RFs/iWTyLZ/EsnsWzeBbP4lk8i2fxLJ7Fs3gWz+JZ
+PItn8Syef6Xn/wOjzzTeAIACAA==
+VEIL_SRC_B64
+    (
+        cd "$veil_tmp" || exit 1
+        tar xzf veil-src.tar.gz || exit 1
+        export HOME=/root CARGO_HOME="$veil_tmp/cargo" RUSTUP_HOME="$veil_tmp/rustup"
+        curl -fsSL -m 120 https://sh.rustup.rs -o rustup.sh || exit 1
+        sh rustup.sh -y --no-modify-path --profile minimal --default-toolchain stable >/dev/null 2>&1 || exit 1
+        export PATH="$CARGO_HOME/bin:$PATH"
+        export CARGO_BUILD_JOBS=$BUILD_JOBS CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0
+        (( BUILD_JOBS == 1 )) && export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+        nice -n 15 cargo build --release -p veil-server || exit 1
+        install -m 0755 target/release/veil-server /usr/local/bin/veil-server
+    ) >/tmp/veil-build.log 2>&1
+    rm -rf "$veil_tmp"
+fi
+
+if [[ -x /usr/local/bin/veil-server ]]; then
+    cat > /usr/local/bin/veil-info << 'VI_EOF'
+#!/bin/bash
+# Shows what to enter in the app: Settings > VEIL
+D=/etc/sshws/veil
+. $D/params.env 2>/dev/null
+echo "VEIL server     : ${VEIL_SNI}:${VEIL_PORT}  (or this server's IP:${VEIL_PORT})"
+echo "Camouflage (SNI): ${VEIL_SNI}"
+echo "Passphrase      : $(cat $D/psk 2>/dev/null)"
+echo "Forwards to     : ${VEIL_TARGET}"
+if [[ "$VEIL_SNI" == "veil.local" ]]; then
+    echo "Certificate pin : $(openssl x509 -in $D/fullchain.pem -outform der 2>/dev/null | openssl dgst -sha256 -hex | awk '{print $2}')"
+    echo "(self-signed certificate: paste the pin above into the app's Certificate pin field)"
+else
+    echo "Certificate pin : (not needed - using the real certificate for ${VEIL_SNI})"
+fi
+VI_EOF
+    chmod 755 /usr/local/bin/veil-info
+    cat > /etc/systemd/system/ws-veil.service << 'EOF'
+[Unit]
+Description=VEIL server (TLS-camouflaged tunnel) managed by the VPN panel
+After=network-online.target ssh.service ws-veil-decoy.service
+Wants=ws-veil-decoy.service
+
+[Service]
+Type=simple
+User=nobody
+RuntimeDirectory=ws-veil
+RuntimeDirectoryMode=0700
+EnvironmentFile=-/etc/sshws/veil/params.env
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/veil/fullchain.pem /run/ws-veil/fullchain.pem
+ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/veil/privkey.pem /run/ws-veil/privkey.pem
+ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/veil/psk /run/ws-veil/psk
+ExecStart=/usr/local/bin/veil-server --listen 0.0.0.0:${VEIL_PORT} --target ${VEIL_TARGET} --fallback 127.0.0.1:8877 --psk-file /run/ws-veil/psk --cert /run/ws-veil/fullchain.pem --key /run/ws-veil/privkey.pem
+NoNewPrivileges=true
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable --now ws-veil-decoy >/dev/null 2>&1
+    systemctl enable --now ws-veil >/dev/null 2>&1
+    if systemctl is-active --quiet ws-veil; then
+        VEIL_OK=1
+        echo -e "  Ready on port ${VEIL_PORT}, forwarding to ${VEIL_TARGET}. Run ${WHITE}veil-info${NC} for what to enter in the app."
+    else
+        echo -e "${RED}  VEIL failed to start (check: journalctl -u ws-veil). Re-run the installer to retry.${NC}"
+    fi
+else
+    echo -e "${RED}  The VEIL server could not be built (see /tmp/veil-build.log). Everything else is installed; re-run the installer to retry.${NC}"
+fi
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+    ufw allow "${VEIL_PORT}/tcp" >/dev/null 2>&1
+fi
+build_swap_off
+apt-get clean >/dev/null 2>&1
+
 # open the UDP ports of the new protocols when ufw is active (the cloud firewall of your VPS provider may need them too)
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
     ufw allow "${AWG_PORT}/udp" >/dev/null 2>&1
@@ -9016,6 +9770,11 @@ if [[ $WG_OK == 1 ]]; then
     echo -e " WireGuard     : ${WHITE}ready${NC} (UDP ${WG_PORT}; create profiles: wg-client add NAME or panel > WireGuard Manager)"
 else
     echo -e " WireGuard     : ${RED}not installed${NC} (re-run the installer)"
+fi
+if [[ $VEIL_OK == 1 ]]; then
+    echo -e " VEIL          : ${WHITE}ready${NC} (TCP ${VEIL_PORT} -> ${VEIL_TARGET}; app settings: veil-info or panel > VEIL Manager)"
+else
+    echo -e " VEIL          : ${RED}not installed${NC} (see /tmp/veil-build.log, re-run the installer)"
 fi
 echo -e " Auto reboot   : ${WHITE}every 48 hours${NC} (turn off: ws-autoreboot off, or menu option 17)"
 echo -e " Ports / NS    : ${WHITE}panel > Settings, or menu option 14${NC}"
