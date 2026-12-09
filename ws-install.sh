@@ -4993,6 +4993,30 @@ if [[ ! -s /var/www/eclipse-decoy/index.html ]]; then
 <body><h1>It works!</h1><p>This is the default page for this server.</p></body></html>
 HTML
 fi
+# A plain `python3 -m http.server` announces itself as "SimpleHTTP/0.6 Python/3.12.3" on every
+# response — a dead giveaway that this is a throwaway test server, not a real site, which is
+# exactly the opposite of what a decoy is for. This tiny wrapper serves the same directory the
+# same way but overrides the Server header to something that doesn't scream "python one-liner."
+cat > /usr/local/bin/eclipse-decoy-server.py << 'PY_DECOY_EOF'
+#!/usr/bin/env python3
+import os
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+
+class DecoyHandler(SimpleHTTPRequestHandler):
+    def version_string(self):
+        return "Ghost"
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
+
+if __name__ == "__main__":
+    os.chdir("/var/www/eclipse-decoy")
+    ThreadingHTTPServer(("127.0.0.1", 8877), DecoyHandler).serve_forever()
+PY_DECOY_EOF
+chmod +x /usr/local/bin/eclipse-decoy-server.py
 cat > /etc/systemd/system/ws-eclipse-decoy.service << 'EOF'
 [Unit]
 Description=ECLIPSE decoy site (ordinary local web page) managed by the VPN panel
@@ -5002,7 +5026,7 @@ After=network.target
 Type=simple
 User=nobody
 WorkingDirectory=/var/www/eclipse-decoy
-ExecStart=/usr/bin/python3 -m http.server 8877 --bind 127.0.0.1
+ExecStart=/usr/bin/python3 /usr/local/bin/eclipse-decoy-server.py
 Restart=always
 RestartSec=3
 NoNewPrivileges=true
