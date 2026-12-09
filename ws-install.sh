@@ -25,7 +25,7 @@ fi
 
 clear
 echo -e "${CYAN}==============================================${NC}"
-echo -e "${WHITE}      SSH Tunnel Protocol  -  Installer${NC}"
+echo -e "${WHITE}   SSH + ECLIPSE Protocol  -  Installer${NC}"
 echo -e "${RED}             Script by Coldplay${NC}"
 echo -e "${CYAN}==============================================${NC}"
 echo
@@ -36,7 +36,7 @@ cat_uninstaller() {
 #!/bin/bash
 set -u
 [[ $EUID -eq 0 ]] || { echo 'Run as root.'; exit 1; }
-echo 'Remove VPN Manager and EVERY protocol (SSH WS/TLS, Xray, OpenVPN, WireGuard, AmneziaWG, UDP Custom, SlowDNS, QUICStorm, EtherNova, ECLIPSE)?'
+echo 'Remove this installer and EVERY protocol it manages (SSH WS/TLS, ECLIPSE)?'
 echo 'Linux accounts, OpenSSH, certificates and apt packages are retained. A private backup of all settings is saved first.'
 echo 'Existing VPN connections will disconnect. Use ordinary SSH or the VPS console.'
 read -r -p 'Type UNINSTALL to confirm: ' answer </dev/tty || exit 1
@@ -49,25 +49,16 @@ fi
 if [[ -f /etc/security/limits.d/sshws.conf ]]; then
     cp -a /etc/security/limits.d/sshws.conf "$backup/" || exit 1
 fi
-if [[ -d /etc/amnezia ]]; then
-    cp -a /etc/amnezia "$backup/" || exit 1
-fi
-if [[ -d /etc/wireguard ]]; then
-    cp -a /etc/wireguard "$backup/" || exit 1
-fi
-if [[ -f /opt/ethernova/vpn_server.config ]]; then
-    cp -a /opt/ethernova/vpn_server.config "$backup/" || exit 1
-fi
-units=(ws-panel ws-xray ws-proxy ws-tls ws-connlimit ws-limit torrent-block udpgw ws-ovpn-udp ws-ovpn-tcp ws-ovpn-relay ws-ovpn-tls ws-ovpn-nat ws-slowdns ws-udpcustom ws-awg ws-wg ws-slipstream ws-ethernova ws-eclipse ws-eclipse-decoy)
-systemctl disable --now ws-autoreboot.timer torrent-block-watch.timer ws-udpcustom-watch.timer >/dev/null 2>&1
-rm -f /etc/systemd/system/ws-udpcustom-watch.timer /etc/systemd/system/ws-udpcustom-watch.service /etc/systemd/system/ws-autoreboot.timer /etc/systemd/system/ws-autoreboot.service /etc/systemd/system/torrent-block-watch.timer /etc/systemd/system/torrent-block-watch.service
+units=(ws-panel ws-proxy ws-tls ws-connlimit ws-limit torrent-block udpgw ws-eclipse-tls ws-eclipse-plain ws-eclipse-decoy)
+systemctl disable --now ws-autoreboot.timer torrent-block-watch.timer >/dev/null 2>&1
+rm -f /etc/systemd/system/ws-autoreboot.timer /etc/systemd/system/ws-autoreboot.service /etc/systemd/system/torrent-block-watch.timer /etc/systemd/system/torrent-block-watch.service
 for unit in "${units[@]}"; do
     [[ -f /etc/systemd/system/$unit.service ]] || continue
     systemctl stop "$unit.service" || { echo "Could not stop $unit; uninstall incomplete."; exit 1; }
     systemctl disable "$unit.service" || exit 1
 done
 # Clear rules before removing their helper scripts.
-for helper in ws-limit torrent-block ovpn-nat slowdns-nat udpcustom-nat slipstream-nat ethernova-guard; do
+for helper in ws-limit torrent-block; do
     if [[ -x /usr/local/bin/$helper ]]; then
         /usr/local/bin/$helper clear || { echo "Cleanup failed: $helper"; exit 1; }
     fi
@@ -75,12 +66,6 @@ done
 # Close the firewall ports opened for the protocols (ufw only), reading them before the settings are removed.
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: active'; then
     for r in $(python3 - << 'PYEOF' 2>/dev/null
-import json
-def j(p):
-    try:
-        return json.load(open(p))
-    except Exception:
-        return {}
 def env(p):
     d = {}
     try:
@@ -90,27 +75,12 @@ def env(p):
     except OSError:
         pass
     return d
-out = ["5300/udp", "5301/udp"]
-for p, k, proto in (("/etc/sshws/ethernova/params.env", "EN_TCP", "tcp"), ("/etc/sshws/ethernova/params.env", "EN_UDP", "udp")):
-    v = env(p).get(k)
-    if v and v != "0":
-        out.append(v + "/" + proto)
-for f in ("slowdns.json", "slipstream.json"):
-    d = j("/etc/sshws/" + f)
-    if d.get("domain"):
-        out.append(str(d.get("public_port", "53")) + "/udp")
-for p, k in (("/etc/sshws/awg/params.env", "AWG_PORT"), ("/etc/sshws/wg/params.env", "WG_PORT")):
-    v = env(p).get(k)
+out = []
+e = env("/etc/sshws/eclipse/params.env")
+for k in ("ECLIPSE_TLS_PORT", "ECLIPSE_PLAIN_PORT"):
+    v = e.get(k)
     if v:
-        out.append(v + "/udp")
-v = env("/etc/sshws/eclipse/params.env").get("ECLIPSE_PORT")
-if v:
-    out.append(v + "/tcp")
-c = j("/etc/sshws/udpcustom/config.json")
-if c.get("listen"):
-    out.append(str(c["listen"]).lstrip(":") + "/udp")
-if c.get("port_range"):
-    out.append(str(c["port_range"]).replace("-", ":") + "/udp")
+        out.append(v + "/tcp")
 print(" ".join(out))
 PYEOF
 ); do
@@ -129,15 +99,10 @@ rm -f /etc/security/limits.d/sshws.conf /etc/sysctl.d/99-sshws.conf /etc/letsenc
 if [[ $(readlink /usr/local/bin/menu) == /usr/local/bin/wsmenu ]]; then
     rm -f /usr/local/bin/menu || exit 1
 fi
-rm -f /etc/pam.d/ws-ovpn /etc/sysctl.d/99-sshws-ovpn.conf /etc/sysctl.d/99-sshws-awg.conf /etc/sysctl.d/99-sshws-wg.conf /etc/amnezia/amneziawg/awg0.conf /etc/wireguard/wg0.conf /usr/local/bin/{ws-autoreboot,slipstream-nat,slipstream-info,quicstorm-info,slipstream-server,ethernova-client,ethernova-guard,dnstt-server,wg-client,awg-client,udpcustom-info,udp-custom-server,awg-client,awg,awg-quick,amneziawg-go,slowdns-nat,ovpn-relay.py,ovpn-nat,ws-proxy.py,ws-limit,ws-connlimit,torrent-block,ssh-manager-panel.py,wsmenu,eclipse-server,eclipse-info} || exit 1
-rm -rf /usr/local/share/ssh-manager /usr/local/go-ws /etc/sshws /etc/amnezia /opt/ethernova /var/www/eclipse-decoy || exit 1
-id ethernova >/dev/null 2>&1 && userdel ethernova >/dev/null 2>&1
-if [[ -x /usr/local/bin/xray && ! -f /etc/systemd/system/xray.service && ! -f /etc/systemd/system/x-ui.service ]]; then
-    read -r -p 'Also delete the Xray-core binary? [Y/n]: ' ans </dev/tty || ans=n
-    [[ ${ans:-Y} =~ ^[Nn] ]] || rm -f /usr/local/bin/xray
-fi
+rm -f /usr/local/bin/{ws-autoreboot,ws-proxy.py,ws-limit,ws-connlimit,torrent-block,ssh-manager-panel.py,wsmenu,eclipse-server,eclipse-info} || exit 1
+rm -rf /usr/local/share/ssh-manager /usr/local/go-ws /etc/sshws /var/www/eclipse-decoy || exit 1
 rm -f /usr/local/bin/ws-uninstall || exit 1
-echo "VPN Manager uninstalled. Private configuration backup: $backup"
+echo "VPN Manager (SSH + ECLIPSE) uninstalled. Private configuration backup: $backup"
 echo 'All protocol services, keys and client profiles were removed (they are in the backup folder above). Linux accounts, OpenSSH settings and certificates were kept: review SSH settings and certificate renewal hooks manually.'
 UNINSTALL_EOF
 }
@@ -149,21 +114,21 @@ if [[ ${1:-} == --uninstall ]]; then
     exit "$rc"
 fi
 if [[ $# -gt 0 ]]; then
-    echo 'Usage: bash ws-install.sh [--uninstall]'; exit 1
+    echo 'Usage: bash eclipse-ssh-install.sh [--uninstall]'; exit 1
 fi
 
 # ---------- packages ----------
-echo -e "${YELLOW}[1/20] Installing packages...${NC}"
+echo -e "${YELLOW}[1/10] Installing packages...${NC}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y >/dev/null 2>&1
-apt-get install -y openssh-server stunnel4 openssl curl unzip python3 python3-qrcode python3-pil iproute2 iptables procps >/dev/null 2>&1 || {
+apt-get install -y openssh-server stunnel4 openssl curl unzip python3 iproute2 iptables procps >/dev/null 2>&1 || {
     echo -e "${RED}Package installation failed.${NC}"
     exit 1
 }
 mkdir -p /etc/sshws
 
 # ---------- ports ----------
-echo -e "${YELLOW}[2/20] Ports...${NC}"
+echo -e "${YELLOW}[2/10] Ports...${NC}"
 # WebSocket ports are chosen in the panel (SSH Manager > Ports); a re-run keeps them.
 # UDPGW is installed automatically on its fixed port (127.0.0.1:7300).
 systemctl stop ws-proxy ws-tls 2>/dev/null
@@ -201,7 +166,7 @@ else
 fi
 
 # ---------- certificate (used by the TLS port) ----------
-echo -e "${YELLOW}[3/20] Preparing TLS certificate...${NC}"
+echo -e "${YELLOW}[3/10] Preparing TLS certificate...${NC}"
 PEM=/etc/sshws/ssh-ws.pem
 CERT_TYPE="self-signed"
 LE_DIR="/etc/letsencrypt/live/${DOMAIN}"
@@ -237,7 +202,6 @@ cat "\$RENEWED_LINEAGE/privkey.pem" "\$RENEWED_LINEAGE/fullchain.pem" > ${PEM}
 chmod 600 ${PEM}
 systemctl try-restart ws-tls
 systemctl try-restart ws-panel 2>/dev/null || true
-systemctl try-restart ws-xray 2>/dev/null || true
 HOOK
         chmod +x /etc/letsencrypt/renewal-hooks/deploy/sshws.sh
         CERT_TYPE="Let's Encrypt"
@@ -260,7 +224,7 @@ if [[ $CERT_TYPE == "self-signed" ]]; then
 fi
 
 # ---------- sshd ----------
-echo -e "${YELLOW}[4/20] Configuring SSH...${NC}"
+echo -e "${YELLOW}[4/10] Configuring SSH...${NC}"
 # make sure password login is on (also in drop-in files)
 sed -i 's/^\s*PasswordAuthentication\s.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
 sed -i 's/^\s*PasswordAuthentication\s.*/PasswordAuthentication yes/' /etc/ssh/sshd_config.d/*.conf 2>/dev/null
@@ -272,7 +236,7 @@ grep -q '^UsePAM' /etc/ssh/sshd_config || sed -i '1i UsePAM yes' /etc/ssh/sshd_c
 touch /etc/sshws/users.db /etc/security/limits.d/sshws.conf
 
 # ---------- speed tuning ----------
-echo -e "${YELLOW}[5/20] Applying speed tuning (BBR, TCP buffers, SSH)...${NC}"
+echo -e "${YELLOW}[5/10] Applying speed tuning (BBR, TCP buffers, SSH)...${NC}"
 modprobe tcp_bbr 2>/dev/null
 echo tcp_bbr > /etc/modules-load.d/bbr.conf
 cat > /etc/sysctl.d/99-sshws.conf << 'EOF'
@@ -304,7 +268,7 @@ SSH_PORT=$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}')
 SSH_PORT=${SSH_PORT:-22}
 
 # ---------- udpgw ----------
-echo -e "${YELLOW}[6/20] Installing udpgw...${NC}"
+echo -e "${YELLOW}[6/10] Installing udpgw...${NC}"
 UDPGW_BIN=$(command -v badvpn-udpgw)
 
 build_udpgw() {
@@ -369,7 +333,7 @@ else
 fi
 
 # ---------- websocket proxy ----------
-echo -e "${YELLOW}[7/20] Installing the WebSocket proxy...${NC}"
+echo -e "${YELLOW}[7/10] Installing the WebSocket proxy...${NC}"
 cat > /usr/local/bin/ws-proxy.py << 'PY_EOF'
 #!/usr/bin/env python3
 # SSH WebSocket proxy - Script by Coldplay
@@ -570,7 +534,7 @@ systemctl daemon-reload
 systemctl disable ws-proxy ws-tls >/dev/null 2>&1   # the panel switches them on when a port is chosen
 
 # ---------- speed-limit helper ----------
-echo -e "${YELLOW}[8/20] Installing per-user limits and torrent blocking...${NC}"
+echo -e "${YELLOW}[8/10] Installing per-user limits and torrent blocking...${NC}"
 cat > /usr/local/bin/ws-limit << 'LIMIT_EOF'
 #!/bin/bash
 # Per-user speed limits for SSH tunnels - Script by Coldplay
@@ -834,7 +798,6 @@ cat > /usr/local/bin/torrent-block << 'TORRENT_EOF'
 #   2. payload      : BitTorrent handshake, DHT, UDP-tracker and HTTP-tracker signatures, magnet links
 #   3. names        : tracker / DHT bootstrap / torrent-site names in DNS lookups, TLS SNI and HTTP Host
 #   4. connections  : VPN clients are capped in concurrent TCP connections (a swarm needs hundreds)
-#   5. Xray         : the panel's Xray config blocks the bittorrent protocol, torrent domains and ports
 # Payload checks only look at the first ~3 KB of each connection (connbytes), so normal traffic is not scanned:
 # this keeps CPU use low on small servers.
 # Settings (optional): /etc/sshws/torrent.conf  ->  CONNLIMIT=400   (0 turns the connection cap off)
@@ -1067,7 +1030,7 @@ systemctl disable rpcbind.service rpcbind.socket >/dev/null 2>&1
 systemctl mask rpcbind.service rpcbind.socket >/dev/null 2>&1
 
 # ---------- web panel ----------
-echo -e "${YELLOW}[9/20] Installing the VPN Manager web panel...${NC}"
+echo -e "${YELLOW}[9/10] Installing the VPN Manager web panel...${NC}"
 PANEL_OK=0
 PANEL_PASS=""
 if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)' 2>/dev/null; then
@@ -1564,12 +1527,6 @@ class Tracker(threading.Thread):
                 enforce_policies()
             except Exception as e:
                 log(f"policy problem: {e}")
-            if time.time() - getattr(self, "ovpn_last", 0) >= 5:
-                self.ovpn_last = time.time()
-                try:
-                    ovpn_tick()
-                except Exception as e:
-                    log(f"openvpn sampling problem: {e}")
             if self.dirty and time.time() - self.last_save >= 5:
                 self.save()
             time.sleep(2 if SMALL else 1)
@@ -1619,7 +1576,7 @@ class Tracker(threading.Thread):
     def get(self, name):
         with self.lock:
             t = self.totals.get(name, {"up": 0, "down": 0})
-            return t["up"], t["down"], self.online.get(name, 0) + OVPN_LIVE["online"].get(name, 0)
+            return t["up"], t["down"], self.online.get(name, 0)
 
     def reset(self, name):
         with self.lock:
@@ -1864,14 +1821,9 @@ class Stats(threading.Thread):
                   ("ssh", "OpenSSH server", ["ssh", "sshd"]),
                   ("udpgw", "UDP gateway", ["udpgw"]),
                   ("ws-connlimit", "Connection limits", ["ws-connlimit"]),
-                  ("ws-xray", "Xray-core", ["ws-xray"]),
                   ("torrent-block", "Torrent blocking", ["torrent-block"])]
-        for _u, _l in (("ws-ovpn-udp", "OpenVPN UDP"), ("ws-ovpn-tcp", "OpenVPN TCP"), ("ws-udpcustom", "UDP Custom"), ("ws-awg", "AmneziaWG"),
-                       ("ws-wg", "WireGuard"), ("ws-ethernova", "EtherNova"), ("ws-eclipse", "ECLIPSE")):
+        for _u, _l in (("ws-eclipse-tls", "ECLIPSE (TLS)"), ("ws-eclipse-plain", "ECLIPSE (plain, no TLS)")):
             if unit_exists(_u):
-                wanted.append((_u, _l, [_u]))
-        for _u, _l, _st in (("ws-slowdns", "SlowDNS", sdns_load), ("ws-slipstream", "QUICStorm", ss_load)):
-            if unit_exists(_u) and _st()["domain"]:
                 wanted.append((_u, _l, [_u]))
         out = []
         for key, label, units in wanted:
@@ -1994,9 +1946,6 @@ def validate_ports(body):
     conf = CONF or load_conf() or {}
     reserved = {str(conf.get("port", "")): "the panel", str(SSH_PORT): "OpenSSH", str(INTERNAL_WS): "the internal WebSocket link",
                 str(UDPGW_DEFAULT): "UDPGW"}
-    for k, v in ovpn_ports().items():
-        if k != "udp":
-            reserved[v] = OVPN_LABELS[k]
     for k, v in new.items():
         if not v or k == "udpgw":
             continue
@@ -2067,815 +2016,6 @@ def ports_info():
     conf = CONF or load_conf() or {}
     return {"ports": cur, "active": active, "internal": INTERNAL_WS, "panel_port": conf.get("port"),
             "ssh_port": SSH_PORT, "udpgw_installed": udpgw_installed(), "cert": os.path.exists(PEM_FILE)}
-
-
-# ------------------------------------------------------------------ Xray inbounds (native Xray-core, no 3x-ui)
-XRAY_BIN = "/usr/local/bin/xray"
-XRAY_STORE = os.path.join(SSHWS_DIR, "xray.json")
-XRAY_CONFIG = os.path.join(SSHWS_DIR, "xray-config.json")
-XRAY_USAGE = os.path.join(SSHWS_DIR, "xray-usage.json")
-XRAY_UNIT = "/etc/systemd/system/ws-xray.service"
-def tls_defaults():
-    """Certificate and key already issued for this server: Let's Encrypt (fullchain + privkey) when present, else the panel certificate."""
-    domain = read_text(os.path.join(SSHWS_DIR, "domain")).strip()
-    if domain and HOST_RE.match(domain):
-        live = f"/etc/letsencrypt/live/{domain}"
-        cert, key = os.path.join(live, "fullchain.pem"), os.path.join(live, "privkey.pem")
-        if os.path.isfile(cert) and os.path.isfile(key):
-            return {"cert": cert, "key": key, "source": "Let's Encrypt"}
-    return {"cert": PEM_FILE, "key": PEM_FILE, "source": "panel certificate"}
-
-
-XRAY_API_PORT = 10085
-XRAY_API = f"127.0.0.1:{XRAY_API_PORT}"
-XRAY_PROTOCOLS = ("vless", "vmess", "trojan", "shadowsocks")
-XRAY_NETWORKS = ("tcp", "ws", "grpc", "xhttp")
-SS_METHODS = ("chacha20-ietf-poly1305", "aes-256-gcm", "aes-128-gcm")
-EMAIL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,48}$")
-HOST_RE = re.compile(r"^[A-Za-z0-9.-]{0,253}$")
-PATH_RE = re.compile(r"^/[A-Za-z0-9._~/%-]{0,200}$")
-SVC_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-XLOCK = threading.RLock()        # one inbound / client change at a time
-SYNC_LOCK = threading.RLock()    # one config write / restart at a time
-RUNNING = {"eff": None}          # what the running Xray process was started with
-XINSTALL = {"running": False, "log": [], "ok": None}
-XVER = {"v": None}
-
-
-def xray_installed():
-    return os.path.exists(XRAY_BIN)
-
-
-def xray_active():
-    return run(["systemctl", "is-active", "ws-xray"], timeout=5)[1] == "active"
-
-
-def xray_version():
-    if XVER["v"] is None and xray_installed():
-        rc, out = run([XRAY_BIN, "version"], timeout=5)
-        XVER["v"] = out.splitlines()[0] if rc == 0 and out else ""
-    return XVER["v"] or ""
-
-
-def xray_load():
-    try:
-        with open(XRAY_STORE) as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
-    data.setdefault("next_id", 1)
-    data.setdefault("inbounds", [])
-    return data
-
-
-def xray_save(store):
-    os.makedirs(SSHWS_DIR, exist_ok=True)
-    atomic_write(XRAY_STORE, json.dumps(store, indent=1), 0o600)
-
-
-def xray_unit():
-    text = ("[Unit]\nDescription=Xray-core (SSH Manager inbounds)\nAfter=network.target\n\n"
-            "[Service]\nType=simple\nUser=root\n"
-            f"ExecStart={XRAY_BIN} run -config {XRAY_CONFIG}\n"
-            "Restart=on-failure\nRestartSec=3\nLimitNOFILE=1048576\n\n"
-            "[Install]\nWantedBy=multi-user.target\n")
-    if read_text(XRAY_UNIT) != text.strip():
-        atomic_write(XRAY_UNIT, text, 0o644)
-        run(["systemctl", "daemon-reload"], timeout=20)
-
-
-class XrayTracker(threading.Thread):
-    """Traffic per inbound and per client (read from Xray's stats API) and the rules that block clients."""
-
-    def __init__(self):
-        super().__init__(daemon=True)
-        self.lock = threading.Lock()
-        self.c, self.i = {}, {}
-        self.active_at = {}
-        self.dirty = False
-        self.ok = None
-        self.last_save = time.time()
-        self.last_fail = 0
-        try:
-            with open(XRAY_USAGE) as f:
-                data = json.load(f)
-            for key, dst in (("clients", self.c), ("inbounds", self.i)):
-                for n, v in data.get(key, {}).items():
-                    dst[n] = {k: max(0, int(v.get(k, 0))) for k in ("up", "down", "all_up", "all_down")}
-        except (OSError, ValueError, AttributeError):
-            pass
-
-    @staticmethod
-    def _get(dst, key):
-        return dst.setdefault(key, {"up": 0, "down": 0, "all_up": 0, "all_down": 0})
-
-    def usage_client(self, email):
-        with self.lock:
-            return dict(self.c.get(email) or {"up": 0, "down": 0, "all_up": 0, "all_down": 0})
-
-    def usage_inbound(self, iid):
-        with self.lock:
-            return dict(self.i.get(str(iid)) or {"up": 0, "down": 0, "all_up": 0, "all_down": 0})
-
-    def reset_client(self, email):
-        with self.lock:
-            u = self._get(self.c, email)
-            u["up"] = u["down"] = 0
-            self.dirty = True
-
-    def reset_inbound(self, iid):
-        with self.lock:
-            u = self._get(self.i, str(iid))
-            u["up"] = u["down"] = 0
-            self.dirty = True
-
-    def forget_client(self, email):
-        with self.lock:
-            self.c.pop(email, None)
-            self.active_at.pop(email, None)
-            self.dirty = True
-
-    def forget_inbound(self, iid):
-        with self.lock:
-            self.i.pop(str(iid), None)
-            self.dirty = True
-
-    def client_state(self, c):
-        """'active', 'disabled', 'expired' or 'quota'."""
-        if not c.get("enabled", True):
-            return "disabled"
-        exp = c.get("expires", "")
-        if exp and valid_date(exp) and datetime.date.fromisoformat(exp) < today():
-            return "expired"
-        q = int(c.get("quota", 0) or 0)
-        if q > 0:
-            u = self.usage_client(c["email"])
-            if u["up"] + u["down"] >= q:
-                return "quota"
-        return "active"
-
-    def save(self):
-        with self.lock:
-            data = {"clients": self.c, "inbounds": self.i, "updated": int(time.time())}
-            text = json.dumps(data)
-            self.dirty = False
-        try:
-            atomic_write(XRAY_USAGE, text, 0o600)
-        except OSError as e:
-            log(f"could not save xray usage: {e}")
-        self.last_save = time.time()
-
-    def sample(self):
-        rc, out = run([XRAY_BIN, "api", "statsquery", "-s", XRAY_API, "-reset"], timeout=10)
-        if rc != 0:
-            self.ok = False
-            return
-        try:
-            stats = json.loads(out).get("stat") or []
-        except (ValueError, AttributeError):
-            self.ok = False
-            return
-        self.ok = True
-        now = time.time()
-        with self.lock:
-            for s in stats:
-                parts = str(s.get("name", "")).split(">>>")
-                try:
-                    val = int(s.get("value", 0))
-                except (TypeError, ValueError):
-                    continue
-                if len(parts) != 4 or parts[2] != "traffic" or val <= 0:
-                    continue
-                kind, key, _, direction = parts
-                if kind == "user":
-                    dst = self._get(self.c, key)
-                    self.active_at[key] = now
-                elif kind == "inbound" and key.startswith("in-"):
-                    dst = self._get(self.i, key[3:])
-                else:
-                    continue
-                d = "up" if direction == "uplink" else "down"
-                dst[d] += val
-                dst["all_" + d] += val
-                self.dirty = True
-
-    def step(self):
-        if not xray_installed():
-            return
-        active = xray_active()
-        if active:
-            self.sample()
-        with XLOCK:
-            store = xray_load()
-            cfg, eff = xray_build(store)
-            now = time.time()
-            same = cfg == read_text(XRAY_CONFIG)
-            if same and active and RUNNING["eff"] is None:
-                RUNNING["eff"] = eff
-            elif (not same or (eff and not active)) and now - self.last_fail > 30:
-                try:
-                    xray_sync(cfg, eff)
-                except ApiError as e:
-                    self.last_fail = now
-                    log(f"xray problem: {e.message}")
-
-    def run(self):
-        while True:
-            try:
-                self.step()
-            except Exception as e:
-                log(f"xray tracker problem: {e!r}")
-            if self.dirty and time.time() - self.last_save >= 5:
-                self.save()
-            time.sleep(6 if SMALL else 3)
-
-
-XT = XrayTracker()
-
-
-def xray_inbound_obj(ib, users):
-    p = ib["protocol"]
-    if p in ("vless", "vmess"):
-        settings = {"clients": [{"id": c["id"], "email": c["email"]} for c in users]}
-        if p == "vless":
-            settings["decryption"] = "none"
-    elif p == "trojan":
-        settings = {"clients": [{"password": c["id"], "email": c["email"]} for c in users]}
-    else:
-        settings = {"method": ib["method"], "network": "tcp,udp",
-                    "clients": [{"password": c["id"], "email": c["email"], "method": ib["method"]} for c in users]}
-    net = ib["network"]
-    stream = {"network": net, "security": ib["security"]}
-    if net == "ws":
-        ws = {"path": ib["path"]}
-        if ib["host"]:
-            ws["headers"] = {"Host": ib["host"]}
-        stream["wsSettings"] = ws
-    elif net == "grpc":
-        stream["grpcSettings"] = {"serviceName": ib["service"]}
-    elif net == "xhttp":
-        xs = {"path": ib["path"], "mode": "auto"}
-        if ib["host"]:
-            xs["host"] = ib["host"]
-        stream["xhttpSettings"] = xs
-    if ib["security"] == "tls":
-        tls = {"minVersion": "1.2", "certificates": [{"certificateFile": ib.get("cert_file") or tls_defaults()["cert"], "keyFile": ib.get("key_file") or tls_defaults()["key"]}]}
-        stream["tlsSettings"] = tls
-    return {"tag": f"in-{ib['id']}", "listen": "0.0.0.0", "port": ib["port"], "protocol": p,
-            "settings": settings, "streamSettings": stream,
-            "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"]}}
-
-
-def xray_build(store):
-    """Config text for Xray plus a summary of who is allowed on which inbound ('eff')."""
-    inbounds = [{"tag": "api", "listen": "127.0.0.1", "port": XRAY_API_PORT, "protocol": "dokodemo-door",
-                 "settings": {"address": "127.0.0.1"}}]
-    eff = {}
-    restricted = []           # inbounds that may only reach the SSH port of this server (SSH over XHTTP)
-    for ib in store["inbounds"]:
-        if not ib.get("enabled", True):
-            continue
-        users = [c for c in ib["clients"] if XT.client_state(c) == "active"]
-        if not users:
-            continue          # Xray does not accept an inbound without users
-        obj = xray_inbound_obj(ib, users)
-        base_settings = {k: v for k, v in obj["settings"].items() if k != "clients"}
-        base = dict(obj)
-        base["settings"] = base_settings
-        base["_ssh_only"] = int(SSH_PORT) if ib.get("ssh_only") else 0     # routing change: makes Xray restart
-        if ib.get("ssh_only"):
-            restricted.append(obj["tag"])
-        eff[obj["tag"]] = {"base": json.dumps(base, sort_keys=True), "users": {c["email"] for c in users}}
-        inbounds.append(obj)
-    cfg = {
-        "log": {"loglevel": "warning"},
-        "stats": {},
-        "api": {"tag": "api", "services": ["StatsService"]},
-        "policy": {"levels": {"0": {"statsUserUplink": True, "statsUserDownlink": True}},
-                   "system": {"statsInboundUplink": True, "statsInboundDownlink": True}},
-        "inbounds": inbounds,
-        "outbounds": [{"protocol": "freedom", "tag": "direct"}, {"protocol": "blackhole", "tag": "blocked"}] + (
-            # current Xray blocks loopback and private targets in every freedom outbound; this one may reach only the SSH port
-            [{"protocol": "freedom", "tag": "ssh-local", "settings": {"finalRules": [
-                {"action": "allow", "network": "tcp", "ip": ["127.0.0.1"], "port": str(SSH_PORT)}]}}] if restricted else []),
-        "routing": {"rules": [
-            {"type": "field", "inboundTag": ["api"], "outboundTag": "api"},
-            *[r for tag in restricted for r in (
-                {"type": "field", "inboundTag": [tag], "ip": ["127.0.0.1"], "network": "tcp", "port": str(SSH_PORT), "outboundTag": "ssh-local"},
-                {"type": "field", "inboundTag": [tag], "outboundTag": "blocked"})],
-            {"type": "field", "protocol": ["bittorrent"], "outboundTag": "blocked"},
-            {"type": "field", "domain": ["keyword:torrent", "keyword:tracker.", "keyword:transmissionbt", "keyword:opentrackr", "keyword:thepiratebay",
-                                          "keyword:1337x", "keyword:rarbg", "keyword:nyaa.si", "keyword:eztv", "keyword:rutracker"],
-             "outboundTag": "blocked"},
-            {"type": "field", "network": "tcp,udp", "port": "6881-6999,6969,51413,2710,1337,6771", "outboundTag": "blocked"}]},
-    }
-    return json.dumps(cfg, indent=1, sort_keys=True), eff
-
-
-def xray_remove_only(cur, eff):
-    """If the only change is users that must go, remove them from the running Xray (no restart)."""
-    for tag, e in eff.items():
-        r = cur.get(tag)
-        if r is None or r["base"] != e["base"] or not e["users"] <= r["users"]:
-            return False
-    new = {}
-    for tag, r in cur.items():
-        keep = eff[tag]["users"] if tag in eff else set()
-        gone = sorted(r["users"] - keep)
-        if gone:
-            rc, _ = run([XRAY_BIN, "api", "rmu", "-s", XRAY_API, f"-tag={tag}"] + gone, timeout=20)
-            if rc != 0:
-                return False
-        new[tag] = {"base": r["base"], "users": set(keep)}
-    RUNNING["eff"] = new
-    return True
-
-
-def xray_sync(cfg, eff):
-    """Test the new config, write it and make the running Xray follow it."""
-    with SYNC_LOCK:
-        if not xray_installed():
-            raise ApiError("Xray-core is not installed. Install it first.")
-        os.makedirs(SSHWS_DIR, exist_ok=True)
-        tmp = os.path.splitext(XRAY_CONFIG)[0] + ".test.json"
-        atomic_write(tmp, cfg, 0o600)
-        rc, out = run([XRAY_BIN, "run", "-test", "-format=json", "-config", tmp], timeout=30)
-        if rc != 0:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-            raise ApiError("Xray rejected this configuration: " + (out[-300:] or "unknown error"))
-        old_text = read_text(XRAY_CONFIG)
-        os.replace(tmp, XRAY_CONFIG)
-        xray_unit()
-        active = xray_active()
-        cur = RUNNING["eff"]
-        if not eff:
-            if active:
-                run(["systemctl", "disable", "--now", "ws-xray"], timeout=30)
-            RUNNING["eff"] = {}
-            return
-        if active and cur is None and old_text == cfg:
-            RUNNING["eff"] = eff
-            return
-        if active and cur is not None and cur == eff:
-            return
-        if active and cur is not None and xray_remove_only(cur, eff):
-            return
-        run(["systemctl", "enable", "ws-xray"], timeout=20)
-        run(["systemctl", "restart", "ws-xray"], timeout=30)
-        time.sleep(1)
-        if not xray_active():
-            if old_text:
-                atomic_write(XRAY_CONFIG, old_text, 0o600)
-            else:
-                try:
-                    os.remove(XRAY_CONFIG)
-                except OSError:
-                    pass
-            RUNNING["eff"] = None
-            if active and old_text:
-                run(["systemctl", "restart", "ws-xray"], timeout=30)
-            else:
-                run(["systemctl", "disable", "--now", "ws-xray"], timeout=30)
-            raise ApiError("Xray-core did not start; previous configuration restored. Check: journalctl -u ws-xray -n 30")
-        RUNNING["eff"] = eff
-
-
-def xray_ports(store):
-    return {ib["port"] for ib in store["inbounds"]}
-
-
-def xray_ufw(old, new):
-    if not ufw_active():
-        return
-    for p in old - new:
-        run(["ufw", "delete", "allow", str(p)], timeout=15)
-    for p in new - old:
-        run(["ufw", "allow", str(p)], timeout=15)
-
-
-def xray_commit(store, old_ports):
-    cfg, eff = xray_build(store)
-    xray_sync(cfg, eff)
-    xray_save(store)
-    xray_ufw(old_ports, xray_ports(store))
-
-
-def xray_link(ib, c, host, ep=None):
-    """Connection link. With an external proxy entry the link uses its address and port (and optionally forces TLS on or off)."""
-    p, net, sec = ib["protocol"], ib["network"], ib["security"]
-    addr, port, suffix = host, ib["port"], ""
-    if ep:
-        addr, port = ep["dest"], ep["port"]
-        if p != "shadowsocks" and ep.get("tls") in ("tls", "none"):
-            sec = ep["tls"]
-        suffix = f"-{ep['remark']}" if ep.get("remark") else ""
-    label = f"{ib['remark']}-{c['email']}{suffix}"
-    name = urllib.parse.quote(label, safe="")
-    sni = ib.get("sni") or ib["host"] or host
-    q = {"type": net, "security": sec}
-    if p == "vless":
-        q["encryption"] = "none"
-    if net in ("ws", "xhttp"):
-        q["path"] = ib["path"]
-        if ib["host"]:
-            q["host"] = ib["host"]
-        if net == "xhttp":
-            q["mode"] = "auto"
-    elif net == "grpc":
-        q["serviceName"] = ib["service"]
-        q["mode"] = "gun"
-    if sec == "tls":
-        q["sni"] = sni
-    query = urllib.parse.urlencode(q)
-    if p == "vless":
-        return f"vless://{urllib.parse.quote(c['id'], safe='')}@{addr}:{port}?{query}#{name}"
-    if p == "trojan":
-        return f"trojan://{urllib.parse.quote(c['id'], safe='')}@{addr}:{port}?{query}#{name}"
-    if p == "vmess":
-        obj = {"v": "2", "ps": label, "add": addr, "port": str(port), "id": c["id"], "aid": "0",
-               "scy": "auto", "net": net, "type": "none", "host": ib["host"],
-               "path": ib["service"] if net == "grpc" else ib["path"],
-               "tls": "tls" if sec == "tls" else "", "sni": sni if sec == "tls" else ""}
-        return "vmess://" + base64.b64encode(json.dumps(obj).encode()).decode()
-    cred = base64.urlsafe_b64encode(f"{ib['method']}:{c['id']}".encode()).decode().rstrip("=")
-    return f"ss://{cred}@{addr}:{port}#{name}"
-
-
-def xray_links(ib, c, host):
-    """One link per external proxy entry when it is on, otherwise the direct link."""
-    if ib.get("external_proxy_on") and ib.get("external_proxy"):
-        return [xray_link(ib, c, host, ep) for ep in ib["external_proxy"]]
-    return [xray_link(ib, c, host)]
-
-
-def xray_overview():
-    out = {"ok": True, "installed": xray_installed(), "installing": XINSTALL["running"],
-           "install_log": XINSTALL["log"][-30:], "cert": os.path.exists(PEM_FILE),
-           "host": panel_info()["host"], "ss_methods": list(SS_METHODS), "ssh_port": SSH_PORT}
-    if not out["installed"]:
-        return out
-    out["version"] = xray_version()
-    out["active"] = xray_active()
-    host = out["host"]
-    now = time.time()
-    store = xray_load()
-    rows = []
-    tot = {"up": 0, "down": 0, "all": 0, "counts": {"total": 0, "active": 0, "disabled": 0, "depleted": 0, "online": 0}}
-    for ib in store["inbounds"]:
-        iu = XT.usage_inbound(ib["id"])
-        n = {"total": 0, "active": 0, "disabled": 0, "depleted": 0, "online": 0}
-        cl = []
-        for c in ib["clients"]:
-            cu = XT.usage_client(c["email"])
-            st = XT.client_state(c)
-            online = st == "active" and now - XT.active_at.get(c["email"], 0) < 15
-            n["total"] += 1
-            if st == "active":
-                n["active"] += 1
-            elif st == "disabled":
-                n["disabled"] += 1
-            else:
-                n["depleted"] += 1
-            if online:
-                n["online"] += 1
-            q = int(c.get("quota", 0) or 0)
-            cl.append({
-                "email": c["email"], "id": c["id"], "state": st, "enabled": c.get("enabled", True),
-                "up": cu["up"], "down": cu["down"], "all": cu["all_up"] + cu["all_down"],
-                "quota_bytes": q, "quota_gb": round(q / GB, 2), "expires": c.get("expires", ""),
-                "days_left": days_left(c["expires"]) if c.get("expires") else None,
-                "online": online, "link": xray_links(ib, c, host)[0], "links": xray_links(ib, c, host),
-            })
-        for k in n:
-            tot["counts"][k] += n[k]
-        tot["up"] += iu["up"]
-        tot["down"] += iu["down"]
-        tot["all"] += iu["all_up"] + iu["all_down"]
-        rows.append({
-            "id": ib["id"], "remark": ib["remark"], "enabled": ib.get("enabled", True), "port": ib["port"],
-            "protocol": ib["protocol"], "network": ib["network"], "security": ib["security"],
-            "host": ib["host"], "path": ib["path"], "service": ib["service"], "method": ib["method"],
-            "cert_file": ib.get("cert_file") or tls_defaults()["cert"], "key_file": ib.get("key_file") or tls_defaults()["key"], "sni": ib.get("sni", ""),
-            "external_proxy_on": bool(ib.get("external_proxy_on")), "external_proxy": ib.get("external_proxy") or [], "ssh_only": bool(ib.get("ssh_only")),
-            "up": iu["up"], "down": iu["down"], "all": iu["all_up"] + iu["all_down"],
-            "counts": n, "clients": cl,
-        })
-    out["inbounds"] = rows
-    out["tls_defaults"] = tls_defaults()
-    out["summary"] = {"inbounds": len(rows), **tot}
-    return out
-
-
-def xray_fields(body, ib=None):
-    protocol = ib["protocol"] if ib else str(body.get("protocol", "vless"))
-    if protocol not in XRAY_PROTOCOLS:
-        raise ApiError("Unknown protocol")
-    remark = "".join(ch for ch in str(body.get("remark", "")).strip() if ch >= " ")[:40] or protocol
-    port = need_int(body, "port", 1, 65535)
-    network = str(body.get("network", "tcp"))
-    security = str(body.get("security", "none"))
-    if protocol == "shadowsocks":
-        network, security = "tcp", "none"
-    if network not in XRAY_NETWORKS:
-        raise ApiError("Unknown transport")
-    if security not in ("none", "tls"):
-        raise ApiError("Security must be none or tls")
-    cert_file = str(body.get("cert_file", (ib or {}).get("cert_file", "")) or tls_defaults()["cert"]).strip()
-    key_file = str(body.get("key_file", (ib or {}).get("key_file", "")) or tls_defaults()["key"]).strip()
-    sni = str(body.get("sni", (ib or {}).get("sni", "")) or "").strip().lower()
-    if not HOST_RE.match(sni):
-        raise ApiError("SNI must be a domain name")
-    if security == "tls":
-        for path_value in (cert_file, key_file):
-            if not os.path.isabs(path_value) or not os.path.isfile(path_value) or not os.access(path_value, os.R_OK):
-                raise ApiError("TLS requires readable absolute certificate and private key file paths")
-        try:
-            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert_file, key_file)
-        except (OSError, ValueError):
-            raise ApiError("Cannot load TLS certificate and private key; check PEM format and matching key")
-        rc, _ = run(["openssl", "x509", "-in", cert_file, "-noout", "-checkend", "0"], timeout=10)
-        if rc != 0:
-            raise ApiError("TLS certificate is expired or invalid")
-    host = str(body.get("host", "") or "").strip().lower()
-    if not HOST_RE.match(host):
-        raise ApiError("Host must be a domain name")
-    path = str(body.get("path", "") or "/").strip()
-    if not path.startswith("/"):
-        path = "/" + path
-    if not PATH_RE.match(path):
-        raise ApiError("Path has invalid characters")
-    service = str(body.get("service", "") or "grpc").strip()
-    if not SVC_RE.match(service):
-        raise ApiError("gRPC service name has invalid characters")
-    method = str(body.get("method", "") or SS_METHODS[0])
-    if method not in SS_METHODS:
-        raise ApiError("Unknown cipher")
-    ep_on = bool(body.get("external_proxy_on", (ib or {}).get("external_proxy_on", False)))
-    ep_raw = body.get("external_proxy", (ib or {}).get("external_proxy", []))
-    if not isinstance(ep_raw, list) or len(ep_raw) > 10:
-        raise ApiError("External proxy: up to 10 entries")
-    ext = []
-    for e in ep_raw:
-        if not isinstance(e, dict):
-            raise ApiError("External proxy entry is invalid")
-        dest = str(e.get("dest", "") or "").strip().lower()
-        if not dest or not HOST_RE.match(dest):
-            raise ApiError("External proxy address must be a domain name or an IPv4 address")
-        try:
-            eport = int(e.get("port"))
-        except (TypeError, ValueError):
-            eport = 0
-        if not 1 <= eport <= 65535:
-            raise ApiError("External proxy port must be 1-65535")
-        etls = str(e.get("tls", "same") or "same")
-        if etls not in ("same", "tls", "none"):
-            raise ApiError("External proxy TLS must be same, tls or none")
-        eremark = str(e.get("remark", "") or "").strip()
-        if not re.match(r"^[A-Za-z0-9 ._-]{0,40}$", eremark):
-            raise ApiError("External proxy remark: up to 40 letters, digits, spaces, . _ -")
-        ext.append({"dest": dest, "port": eport, "tls": etls, "remark": eremark})
-    if ep_on and not ext:
-        raise ApiError("Add at least one external proxy, or turn it off")
-    ssh_only = bool(body.get("ssh_only", (ib or {}).get("ssh_only", False)))
-    return {"remark": remark, "protocol": protocol, "port": port, "network": network, "security": security,
-            "host": host, "path": path, "service": service, "method": method,
-            "cert_file": cert_file, "key_file": key_file, "sni": sni,
-            "external_proxy_on": ep_on, "external_proxy": ext, "ssh_only": ssh_only}
-
-
-def xray_check_port(store, port, self_id=None):
-    conf = CONF or load_conf() or {}
-    reserved = {str(conf.get("port", "")): "the panel", str(SSH_PORT): "OpenSSH",
-                str(INTERNAL_WS): "the internal WebSocket link", str(XRAY_API_PORT): "the Xray API"}
-    for k, v in ports_current().items():
-        if v:
-            reserved[v] = PORT_LABELS[k]
-    for k, v in ovpn_ports().items():
-        if k != "udp":
-            reserved[v] = OVPN_LABELS[k]
-    if str(port) in reserved:
-        raise ApiError(f"Port {port} is used by {reserved[str(port)]}")
-    for o in store["inbounds"]:
-        if o["id"] != self_id and o["port"] == port:
-            raise ApiError(f"Port {port} is already used by the inbound '{o['remark']}'")
-    own = any(o["id"] == self_id and o["port"] == port for o in store["inbounds"])
-    if not own and not port_bindable(port):
-        raise ApiError(f"Port {port} is already in use by another service")
-
-
-def xray_all_emails(store):
-    return {c["email"] for ib in store["inbounds"] for c in ib["clients"]}
-
-
-def xray_make_client(store, protocol, email, quota=0, days=0, custom_id=None):
-    email = (email or "").strip()
-    if not email:
-        used = xray_all_emails(store)
-        while True:
-            email = "c" + rand_text(7, string.ascii_lowercase + string.digits)
-            if email not in used:
-                break
-    if not EMAIL_RE.match(email):
-        raise ApiError("Client name: 1-48 characters, letters, digits, . _ -")
-    if email in xray_all_emails(store):
-        raise ApiError("That client name already exists", 409)
-    cid = str(uuid.uuid4()) if protocol in ("vless", "vmess") else rand_text(18, string.ascii_letters + string.digits)
-    if custom_id not in (None, ""):
-        if protocol != "vless" or not isinstance(custom_id, str):
-            raise ApiError("Custom IDs are supported for VLESS only")
-        if any(ord(ch) < 32 or ord(ch) == 127 for ch in custom_id):
-            raise ApiError("ID cannot contain control characters")
-        try:
-            cid = str(uuid.UUID(custom_id)) if len(custom_id) == 36 else None
-        except ValueError:
-            cid = None
-        if cid is None:
-            if not 1 <= len(custom_id.encode("utf-8")) <= 30:
-                raise ApiError("Use a UUID or a custom ID of 1–30 UTF-8 bytes")
-            cid = custom_id
-    exp = (today() + datetime.timedelta(days=days)).isoformat() if days else ""
-    return {"id": cid, "email": email, "enabled": True, "quota": quota, "expires": exp,
-            "created": today().isoformat()}
-
-
-def xray_find(store, iid):
-    for ib in store["inbounds"]:
-        if ib["id"] == iid:
-            return ib
-    raise ApiError("No such inbound", 404)
-
-
-def xray_find_client(ib, email):
-    for c in ib["clients"]:
-        if c["email"] == email:
-            return c
-    raise ApiError("No such client", 404)
-
-
-def xray_add_inbound(body):
-    with XLOCK:
-        store = xray_load()
-        old = xray_ports(store)
-        f = xray_fields(body)
-        xray_check_port(store, f["port"])
-        ib = {"id": store["next_id"], "enabled": True, **f, "created": today().isoformat(), "clients": []}
-        ib["clients"].append(xray_make_client(store, f["protocol"], body.get("email"), custom_id=body.get("client_id")))
-        store["next_id"] += 1
-        store["inbounds"].append(ib)
-        xray_commit(store, old)
-    return {"ok": True, "id": ib["id"]}
-
-
-def xray_update_inbound(iid, body):
-    with XLOCK:
-        store = xray_load()
-        old = xray_ports(store)
-        ib = xray_find(store, iid)
-        f = xray_fields(body, ib)
-        xray_check_port(store, f["port"], iid)
-        ib.update(f)
-        xray_commit(store, old)
-    return {"ok": True}
-
-
-def xray_toggle_inbound(iid):
-    with XLOCK:
-        store = xray_load()
-        old = xray_ports(store)
-        ib = xray_find(store, iid)
-        ib["enabled"] = not ib.get("enabled", True)
-        xray_commit(store, old)
-    return {"ok": True}
-
-
-def xray_delete_inbound(iid):
-    with XLOCK:
-        store = xray_load()
-        old = xray_ports(store)
-        ib = xray_find(store, iid)
-        store["inbounds"] = [o for o in store["inbounds"] if o["id"] != iid]
-        xray_commit(store, old)
-        for c in ib["clients"]:
-            XT.forget_client(c["email"])
-        XT.forget_inbound(iid)
-    return {"ok": True}
-
-
-def xray_reset_inbound(iid):
-    with XLOCK:
-        store = xray_load()
-        ib = xray_find(store, iid)
-        XT.reset_inbound(iid)
-        for c in ib["clients"]:
-            XT.reset_client(c["email"])
-        xray_commit(store, xray_ports(store))
-    return {"ok": True}
-
-
-def xray_add_client(iid, body):
-    with XLOCK:
-        store = xray_load()
-        ib = xray_find(store, iid)
-        quota = need_quota(body)
-        days = need_int(body, "days", 0, 3650, 0)
-        client = xray_make_client(store, ib["protocol"], body.get("email"), quota, days, body.get("client_id"))
-        if any(c["id"] == client["id"] for c in ib["clients"]):
-            raise ApiError("This client ID already exists in this inbound", 409)
-        ib["clients"].append(client)
-        xray_commit(store, xray_ports(store))
-    return {"ok": True}
-
-
-def xray_update_client(iid, email, body):
-    with XLOCK:
-        store = xray_load()
-        ib = xray_find(store, iid)
-        c = xray_find_client(ib, email)
-        if body.get("quota_gb") not in (None, ""):
-            c["quota"] = need_quota(body)
-        if "expires" in body:
-            exp = str(body.get("expires") or "")
-            if exp and not valid_date(exp):
-                raise ApiError("Expiry must be a date like 2026-12-31")
-            c["expires"] = exp
-        if body.get("regen"):
-            c["id"] = str(uuid.uuid4()) if ib["protocol"] in ("vless", "vmess") else rand_text(18, string.ascii_letters + string.digits)
-        xray_commit(store, xray_ports(store))
-    return {"ok": True}
-
-
-def xray_toggle_client(iid, email):
-    with XLOCK:
-        store = xray_load()
-        c = xray_find_client(xray_find(store, iid), email)
-        c["enabled"] = not c.get("enabled", True)
-        xray_commit(store, xray_ports(store))
-    return {"ok": True}
-
-
-def xray_delete_client(iid, email):
-    with XLOCK:
-        store = xray_load()
-        ib = xray_find(store, iid)
-        xray_find_client(ib, email)
-        ib["clients"] = [c for c in ib["clients"] if c["email"] != email]
-        xray_commit(store, xray_ports(store))
-        XT.forget_client(email)
-    return {"ok": True}
-
-
-def xray_reset_client(iid, email):
-    with XLOCK:
-        store = xray_load()
-        xray_find_client(xray_find(store, iid), email)
-        XT.reset_client(email)
-        xray_commit(store, xray_ports(store))
-    return {"ok": True}
-
-
-def xray_install_run(emit):
-    """Installs Xray-core with the official installer, then hands the service over to this panel."""
-    emit("Downloading and installing Xray-core ...")
-    rc, out = run(["bash", "-c", "curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh "
-                   "-o /tmp/xray-install.sh && bash /tmp/xray-install.sh install"], timeout=900)
-    emit(out[-1500:])
-    if rc != 0 or not xray_installed():
-        emit("Installation failed. Check the server's internet access and try again.")
-        return False
-    XVER["v"] = None
-    run(["systemctl", "disable", "--now", "xray"], timeout=30)    # the installer's own service is not used
-    xray_unit()
-    with XLOCK:
-        cfg, eff = xray_build(xray_load())
-        try:
-            xray_sync(cfg, eff)
-        except ApiError as e:
-            emit(e.message)
-    emit("Xray-core is installed: " + xray_version())
-    return True
-
-
-def xray_start_install():
-    if XINSTALL["running"]:
-        return {"ok": True}
-    XINSTALL.update(running=True, log=[], ok=None)
-
-    def job():
-        try:
-            XINSTALL["ok"] = xray_install_run(lambda s: XINSTALL["log"].extend(str(s).splitlines()))
-        except Exception as e:
-            XINSTALL["log"].append(f"error: {e}")
-            XINSTALL["ok"] = False
-        finally:
-            XINSTALL["running"] = False
-
-    threading.Thread(target=job, daemon=True).start()
-    return {"ok": True}
 
 
 def user_row(name, u):
@@ -3015,24 +2155,19 @@ def set_paused(name, paused):
         return {"ok": True, "user": user_row(name, users[name])}
 
 
-# ------------------------------------------------------------------ more protocols (WireGuard, AmneziaWG, UDP Custom, QUICStorm, EtherNova) and overview
-SS_DIR = os.path.join(SSHWS_DIR, "slipstream")
-SS_STORE = os.path.join(SSHWS_DIR, "slipstream.json")
-SS_BIN = "/usr/local/bin/slipstream-server"
-SS_UNIT = "ws-slipstream"
-SS_INTERNAL = 5301             # slipstream-server listens here; the public DNS port is redirected to it
-SS_LOCK = threading.RLock()
-UDPC_CFG = os.path.join(SSHWS_DIR, "udpcustom", "config.json")
-WGC = {
-    "wg": {"tool": "/usr/local/bin/wg-client", "unit": "ws-wg", "dir": "/etc/sshws/wg", "label": "WireGuard", "iface": "wg0"},
-    "awg": {"tool": "/usr/local/bin/awg-client", "unit": "ws-awg", "dir": "/etc/sshws/awg", "label": "AmneziaWG", "iface": "awg0"},
-    "ethernova": {"tool": "/usr/local/bin/ethernova-client", "unit": "ws-ethernova", "dir": "/etc/sshws/ethernova", "label": "EtherNova", "iface": ""},
-}
-CLIENT_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+# ------------------------------------------------------------------ ECLIPSE and overview
 ECLIPSE_DIR = os.path.join(SSHWS_DIR, "eclipse")
 ECLIPSE_PARAMS = os.path.join(ECLIPSE_DIR, "params.env")
 ECLIPSE_TARGET_RE = re.compile(r"^[A-Za-z0-9.\-]+:\d{1,5}$")
 ECLIPSE_LOCK = threading.RLock()
+# Two independent doors into the same ECLIPSE server identity (same PSK): a TLS-camouflaged one
+# and a plain, no-TLS one (no SNI, no certificate at all — see eclipse-proto's ClientOptions::no_tls
+# doc comment for exactly what that trades away and when it's appropriate). Each has its own
+# systemd unit and its own public port, left unset ("off") until chosen here, same as WS/WSS.
+ECLIPSE_MODES = {
+    "tls": {"unit": "ws-eclipse-tls", "port_key": "ECLIPSE_TLS_PORT", "target_key": "ECLIPSE_TLS_TARGET", "label": "ECLIPSE (TLS)"},
+    "plain": {"unit": "ws-eclipse-plain", "port_key": "ECLIPSE_PLAIN_PORT", "target_key": "ECLIPSE_PLAIN_TARGET", "label": "ECLIPSE (plain, no TLS)"},
+}
 
 
 def env_file(path):
@@ -3052,124 +2187,18 @@ def unit_exists(unit):
     return os.path.exists(f"/etc/systemd/system/{unit}.service")
 
 
-def dns_records(domain, ip):
-    if not domain:
-        return []
-    parent = domain.split(".", 1)[1] if domain.count(".") >= 2 else domain
-    host = "vps." + parent          # the server's own name; the nameserver (NS) points at it
-    return [{"type": "A", "name": host, "value": ip or "your server IP"},
-            {"type": "NS", "name": domain, "value": host}]
-
-
-# ---- QUICStorm server (QUIC over DNS)
-def ss_installed():
-    return os.path.exists(SS_BIN) and unit_exists(SS_UNIT)
-
-
-def ss_load():
-    try:
-        with open(SS_STORE) as f:
-            d = json.load(f)
-    except (OSError, ValueError):
-        d = {}
-    if not isinstance(d, dict):
-        d = {}
-    return {"domain": str(d.get("domain", "") or ""), "public_port": str(d.get("public_port") or "53")}
-
-
-def ss_cert_pem():
-    return read_text(os.path.join(SS_DIR, "cert.pem"))
-
-
-def ss_fingerprint():
-    rc, out = run(["openssl", "x509", "-in", os.path.join(SS_DIR, "cert.pem"), "-noout", "-fingerprint", "-sha256"], timeout=10)
-    return out.split("=", 1)[1].strip() if rc == 0 and "=" in out else ""
-
-
-def ss_validate(body):
-    domain = str(body.get("domain", "") or "").strip().lower().strip(".")
-    if domain and not SDNS_DOMAIN_RE.match(domain):
-        raise ApiError("Enter the nameserver, for example ns.coldplay.com")
-    try:
-        public = int(body.get("public_port") or 53)
-    except (TypeError, ValueError):
-        raise ApiError("The port must be a number")
-    if not 1 <= public <= 65535 or public in (SS_INTERNAL, SDNS_INTERNAL):
-        raise ApiError("Public UDP port must be from 1 to 65535 (not %d or %d)" % (SS_INTERNAL, SDNS_INTERNAL))
-    if str(public) == ovpn_ports().get("udp"):
-        raise ApiError(f"UDP port {public} is used by OpenVPN UDP")
-    sd = sdns_load()
-    if domain and sd["domain"] and str(public) == sd["public_port"]:
-        raise ApiError(f"UDP port {public} is already used by SlowDNS. Only one DNS tunnel can own port 53 on one IP address: "
-                       "give one of them another port (direct mode in the app) or use a second IP.")
-    return {"domain": domain, "public_port": str(public)}
-
-
-def ss_apply(st=None, old=None):
-    with SS_LOCK:
-        if not ss_installed():
-            raise ApiError("QUICStorm is not installed. Re-run the installer (it needs Rust to build the server).")
-        cur = ss_load()
-        st = st or cur
-        old = old or cur
-        os.makedirs(SS_DIR, mode=0o700, exist_ok=True)
-        atomic_write(os.path.join(SS_DIR, "slipstream.env"),
-                     f"SS_DOMAIN={st['domain'] or 'unset.invalid'}\nSS_TARGET=127.0.0.1:{SSH_PORT}\nSS_INTERNAL={SS_INTERNAL}\n", 0o644)
-        atomic_write(os.path.join(SS_DIR, "nat.env"), f"PUBLIC_PORT={st['public_port']}\nINTERNAL_PORT={SS_INTERNAL}\n", 0o644)
-        atomic_write(SS_STORE, json.dumps(st), 0o600)
-        run(["systemctl", "daemon-reload"], timeout=20)
-        if st["domain"]:
-            run(["systemctl", "enable", SS_UNIT], timeout=20)
-            run(["systemctl", "restart", SS_UNIT], timeout=40)
-        else:
-            run(["systemctl", "disable", "--now", SS_UNIT], timeout=30)
-        if ufw_active():
-            if old["domain"] and (not st["domain"] or old["public_port"] != st["public_port"]):
-                run(["ufw", "delete", "allow", old["public_port"] + "/udp"], timeout=15)
-            if st["domain"]:
-                run(["ufw", "allow", st["public_port"] + "/udp"], timeout=15)
-        log("QUICStorm applied: " + (st["domain"] or "off"))
-
-
-def ss_save_settings(body):
-    with SS_LOCK:
-        old = ss_load()
-        ss_apply(ss_validate(body), old)
-
-
-def ss_regen():
-    with SS_LOCK:
-        if not ss_installed():
-            raise ApiError("QUICStorm is not installed")
-        key, crt = os.path.join(SS_DIR, "key.pem"), os.path.join(SS_DIR, "cert.pem")
-        rc, out = run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "3650",
-                       "-subj", "/CN=slipstream", "-keyout", key, "-out", crt], timeout=30)
-        if rc != 0:
-            raise ApiError("Could not create the certificate: " + out, 500)
-        os.chmod(key, 0o600)
-        os.chmod(crt, 0o644)
-        if unit_active(SS_UNIT):
-            run(["systemctl", "restart", SS_UNIT], timeout=40)
-
-
-def ss_overview():
-    st = ss_load()
-    inst = ss_installed()
-    info = panel_info()
-    return {"ok": True, "installed": inst, **st, "enabled": bool(st["domain"]),
-            "active": inst and unit_active(SS_UNIT), "cert": ss_cert_pem() if inst else "",
-            "fingerprint": ss_fingerprint() if inst else "", "host": info["host"], "ip": info["ip"],
-            "ssh_port": SSH_PORT, "internal": SS_INTERNAL, "records": dns_records(st["domain"], info["ip"])}
-
-
-# ---- ECLIPSE (TLS-camouflaged tunnel; this project's own protocol, not a third-party one)
+# ---- ECLIPSE (TLS-camouflaged tunnel and plain/no-TLS tunnel; this project's own protocol)
 def eclipse_installed():
-    return os.path.exists("/usr/local/bin/eclipse-server") and unit_exists("ws-eclipse")
+    return os.path.exists("/usr/local/bin/eclipse-server") and unit_exists("ws-eclipse-tls") and unit_exists("ws-eclipse-plain")
 
 
 def eclipse_load():
     env = env_file(ECLIPSE_PARAMS)
-    return {"port": env.get("ECLIPSE_PORT", ""), "target": env.get("ECLIPSE_TARGET", ""), "sni": env.get("ECLIPSE_SNI", "")}
+    return {
+        "sni": env.get("ECLIPSE_SNI", ""),
+        "tls": {"port": env.get("ECLIPSE_TLS_PORT", ""), "target": env.get("ECLIPSE_TLS_TARGET", "")},
+        "plain": {"port": env.get("ECLIPSE_PLAIN_PORT", ""), "target": env.get("ECLIPSE_PLAIN_TARGET", "")},
+    }
 
 
 def eclipse_fingerprint():
@@ -3177,38 +2206,54 @@ def eclipse_fingerprint():
     return out.split("=", 1)[1].strip().replace(":", "").lower() if rc == 0 and "=" in out else ""
 
 
-def eclipse_validate(body):
+def eclipse_validate(mode, body):
+    if mode not in ECLIPSE_MODES:
+        raise ApiError("mode must be 'tls' or 'plain'")
     target = str(body.get("target", "") or "").strip()
     if not ECLIPSE_TARGET_RE.match(target):
         raise ApiError("Enter the forwarding target as host:port, for example 127.0.0.1:22")
     try:
-        port = int(body.get("port") or 443)
+        port = int(body.get("port") or 0)
     except (TypeError, ValueError):
         raise ApiError("The port must be a number")
     if not 1 <= port <= 65535:
         raise ApiError("Port must be from 1 to 65535")
+    other = "plain" if mode == "tls" else "tls"
+    other_port = eclipse_load()[other]["port"]
+    if other_port and str(port) == other_port:
+        raise ApiError(f"Port {port} is already used by {ECLIPSE_MODES[other]['label']}. Each mode needs its own port.")
     return {"target": target, "port": str(port)}
 
 
-def eclipse_apply(st):
+def eclipse_apply(mode, st):
     with ECLIPSE_LOCK:
         if not eclipse_installed():
             raise ApiError("ECLIPSE is not installed. Re-run the installer (it needs Rust to build the server).")
-        old = eclipse_load()
+        old_all = eclipse_load()
+        sni = old_all.get("sni") or "eclipse.local"
+        m = ECLIPSE_MODES[mode]
+        fields = {
+            "ECLIPSE_SNI": sni,
+            "ECLIPSE_TLS_PORT": old_all["tls"]["port"], "ECLIPSE_TLS_TARGET": old_all["tls"]["target"],
+            "ECLIPSE_PLAIN_PORT": old_all["plain"]["port"], "ECLIPSE_PLAIN_TARGET": old_all["plain"]["target"],
+        }
+        fields[m["port_key"]] = st["port"]
+        fields[m["target_key"]] = st["target"]
         os.makedirs(ECLIPSE_DIR, mode=0o700, exist_ok=True)
-        sni = old.get("sni") or "eclipse.local"
-        atomic_write(ECLIPSE_PARAMS, f"ECLIPSE_PORT={st['port']}\nECLIPSE_TARGET={st['target']}\nECLIPSE_SNI={sni}\n", 0o600)
+        atomic_write(ECLIPSE_PARAMS, "".join(f"{k}={v}\n" for k, v in fields.items()), 0o600)
         run(["systemctl", "daemon-reload"], timeout=20)
-        run(["systemctl", "restart", "ws-eclipse"], timeout=40)
-        if ufw_active() and old.get("port") != st["port"]:
-            if old.get("port"):
-                run(["ufw", "delete", "allow", old["port"] + "/tcp"], timeout=15)
+        run(["systemctl", "enable", "--now", m["unit"]], timeout=20)
+        run(["systemctl", "restart", m["unit"]], timeout=40)
+        old_port = old_all[mode]["port"]
+        if ufw_active() and old_port != st["port"]:
+            if old_port:
+                run(["ufw", "delete", "allow", old_port + "/tcp"], timeout=15)
             run(["ufw", "allow", st["port"] + "/tcp"], timeout=15)
-        log("ECLIPSE applied: port " + st["port"] + " -> " + st["target"])
+        log(f"ECLIPSE {mode} applied: port " + st["port"] + " -> " + st["target"])
 
 
-def eclipse_save_settings(body):
-    eclipse_apply(eclipse_validate(body))
+def eclipse_save_settings(mode, body):
+    eclipse_apply(mode, eclipse_validate(mode, body))
 
 
 def eclipse_regen_psk():
@@ -3216,8 +2261,9 @@ def eclipse_regen_psk():
         if not eclipse_installed():
             raise ApiError("ECLIPSE is not installed")
         atomic_write(os.path.join(ECLIPSE_DIR, "psk"), secrets.token_urlsafe(18) + "\n", 0o600)
-        if unit_active("ws-eclipse"):
-            run(["systemctl", "restart", "ws-eclipse"], timeout=40)
+        for m in ECLIPSE_MODES.values():
+            if unit_active(m["unit"]):
+                run(["systemctl", "restart", m["unit"]], timeout=40)
 
 
 def eclipse_overview():
@@ -3225,72 +2271,20 @@ def eclipse_overview():
     inst = eclipse_installed()
     info = panel_info()
     self_signed = (st["sni"] or "eclipse.local") == "eclipse.local"
-    return {"ok": True, "installed": inst, "active": inst and unit_active("ws-eclipse"), "port": st["port"],
-            "target": st["target"], "sni": st["sni"] or info["domain"], "self_signed": self_signed,
+
+    def mode_view(mode):
+        s = st[mode]
+        return {"port": s["port"], "target": s["target"],
+                "active": inst and bool(s["port"]) and unit_active(ECLIPSE_MODES[mode]["unit"])}
+
+    return {"ok": True, "installed": inst, "tls": mode_view("tls"), "plain": mode_view("plain"),
+            "sni": st["sni"] or info["domain"], "self_signed": self_signed,
             "psk": read_text(os.path.join(ECLIPSE_DIR, "psk")).strip() if inst else "",
             "fingerprint": eclipse_fingerprint() if inst and self_signed else "",
             "host": info["host"], "ip": info["ip"]}
 
 
-# ---- UDP Custom (read-only view of its config)
-def udpc_overview():
-    try:
-        with open(UDPC_CFG) as f:
-            c = json.load(f)
-    except (OSError, ValueError):
-        c = None
-    inst = c is not None and os.path.exists("/usr/local/bin/udp-custom-server") and unit_exists("ws-udpcustom")
-    c = c or {}
-    pw = c.get("passwords") or [""]
-    return {"ok": True, "installed": inst, "active": inst and unit_active("ws-udpcustom"), "host": c.get("host", ""),
-            "range": c.get("port_range", ""), "listen": str(c.get("listen", "")).lstrip(":"),
-            "password": pw[0] if pw else "", "target": c.get("target", "")}
-
-
-# ---- WireGuard / AmneziaWG clients (through the wg-client / awg-client tools)
-def wgc_api(body):
-    kind = body.get("kind")
-    action = body.get("action")
-    w = WGC.get(kind)
-    if not w:
-        raise ApiError("Unknown protocol")
-    if not os.path.exists(w["tool"]) or not unit_exists(w["unit"]):
-        return {"ok": True, "installed": False, "label": w["label"], "clients": []}
-    name = str(body.get("name", "") or "")
-    if action in ("add", "show", "remove") and not CLIENT_NAME_RE.match(name):
-        raise ApiError("Client name: 1-32 letters, digits, - or _")
-    if action not in ("list", "add", "show", "remove"):
-        raise ApiError("Unknown action")
-    rc, out = run([w["tool"], action] + ([name] if action != "list" else []), timeout=60)
-    if rc != 0:
-        raise ApiError(out or "The client tool failed", 400)
-    if action in ("add", "show"):
-        return {"ok": True, "name": name, "config": out}
-    if action == "remove":
-        return {"ok": True}
-    env = env_file(w["dir"] + "/params.env")
-    port = env.get("WG_PORT") or env.get("AWG_PORT") or env.get("EN_PORT") or ""
-    return {"ok": True, "installed": True, "label": w["label"], "active": unit_active(w["unit"]), "port": port,
-            "host": panel_info()["host"], "clients": [l for l in out.splitlines() if l.strip()]}
-
-
-def wgc_count(kind):
-    w = WGC[kind]
-    if not os.path.exists(w["tool"]):
-        return 0
-    if kind == "ethernova":
-        try:
-            with open(w["dir"] + "/users.json") as f:
-                return len(json.load(f))
-        except (OSError, ValueError, TypeError):
-            return 0
-    try:
-        return len([f for f in os.listdir(w["dir"] + "/clients") if f.endswith(".conf")])
-    except OSError:
-        return 0
-
-
-# ---- overview: protocols, ports in use, DNS records
+# ---- overview: protocols, ports in use
 def listening_ports():
     rc, out = run(["ss", "-H", "-lntup"], timeout=8)
     res = []
@@ -3339,67 +2333,22 @@ def _protocols_status():
         ssh_ports.append(_pe(info["udpgw"], "tcp", "UDPGW (local, through the SSH tunnel)", info["udpgw"]))
     add("ssh", "SSH", True, unit_active("ssh") or unit_active("sshd"), ssh_ports, "ssh", detail="Accounts · WS · WSS · TLS")
 
-    xi = xray_load()["inbounds"] if xray_installed() else []
-    add("xray", "Xray", xray_installed(), xray_active(),
-        [_pe(ib["port"], "tcp", f"Xray {ib['protocol']}/{ib['network']}" + (f" ({ib['remark']})" if ib.get("remark") else "")) for ib in xi],
-        "xray", detail="VLESS · VMess · Trojan · Shadowsocks")
-
-    op = ovpn_ports()
-    oun = [u for u in OVPN_UNITS.values() if unit_exists(u)]
-    ovp = []
-    if op.get("udp"):
-        ovp.append(_pe(op["udp"], "udp", "OpenVPN UDP"))
-    if op.get("tcp"):
-        ovp.append(_pe(op["tcp"], "tcp", "OpenVPN TCP"))
-    if op.get("relay"):
-        ovp.append(_pe(op["relay"], "tcp", "OpenVPN HTTP relay (payload / proxy / WS)"))
-    if op.get("tls"):
-        ovp.append(_pe(op["tls"], "tcp", "OpenVPN TLS front (SSL / SNI)"))
-    add("openvpn", "OpenVPN", bool(oun), any(unit_active(u) for u in oun), ovp, "openvpn", configured=bool(ovp), detail="TCP · UDP · Payload · Proxy · TLS")
-
-    for kind, key in (("wg", "wireguard"), ("awg", "amneziawg")):
-        w = WGC[kind]
-        env = env_file(w["dir"] + "/params.env")
-        port = env.get("WG_PORT") or env.get("AWG_PORT") or ""
-        inst = os.path.exists(w["tool"]) and unit_exists(w["unit"]) and bool(port)
-        add(key, w["label"], inst, inst and unit_active(w["unit"]), [_pe(port, "udp", w["label"])] if port else [], key,
-            detail=("Obfuscated WireGuard" if kind == "awg" else "Fast kernel VPN") + (f" · {wgc_count(kind)} clients" if inst else ""))
-
-    uc = udpc_overview()
-    ucp = []
-    if uc["installed"]:
-        if uc["listen"]:
-            ucp.append(_pe(uc["listen"], "udp", "UDP Custom server"))
-        if uc["range"]:
-            ucp.append(_pe(uc["range"], "udp", "UDP Custom public range (redirected to " + (uc["listen"] or "?") + ")", uc["listen"]))
-    add("udpcustom", "UDP Custom", uc["installed"], uc["active"], ucp, "udpcustom", detail="SSH over UDP")
-
-    sd = sdns_load()
-    sdp = [_pe(sd["public_port"], "udp", "SlowDNS public (redirected to %d)" % SDNS_INTERNAL, SDNS_INTERNAL)] if sd["domain"] else []
-    add("slowdns", "SlowDNS", sdns_installed(), sdns_installed() and unit_active(SDNS_UNIT), sdp, "slowdns", configured=bool(sd["domain"]),
-        detail=(sd["domain"] or "Set the nameserver") )
-
-    ss = ss_load()
-    ssp = [_pe(ss["public_port"], "udp", "QUICStorm public (redirected to %d)" % SS_INTERNAL, SS_INTERNAL)] if ss["domain"] else []
-    add("slipstream", "QUICStorm", ss_installed(), ss_installed() and unit_active(SS_UNIT), ssp, "slipstream", configured=bool(ss["domain"]),
-        detail=(ss["domain"] or "Set the nameserver"))
-    enw = WGC["ethernova"]
-    enenv = env_file(enw["dir"] + "/params.env")
-    en_inst = os.path.exists(enw["tool"]) and unit_exists(enw["unit"]) and bool(enenv.get("EN_TCP"))
-    enp = []
-    if en_inst:
-        enp.append(_pe(enenv["EN_TCP"], "tcp", "EtherNova TCP"))
-        if enenv.get("EN_UDP", "0") not in ("", "0"):
-            enp.append(_pe(enenv["EN_UDP"], "udp", "EtherNova UDP"))
-    add("ethernova", "EtherNova", en_inst, en_inst and unit_active(enw["unit"]), enp, "ethernova",
-        detail="Fast VPN with user accounts" + (f" · {wgc_count('ethernova')} users" if en_inst else ""))
-
-    ve = env_file("/etc/sshws/eclipse/params.env")
-    ve_inst = os.path.exists("/usr/local/bin/eclipse-server") and unit_exists("ws-eclipse") and bool(ve.get("ECLIPSE_PORT"))
-    vep = [_pe(ve["ECLIPSE_PORT"], "tcp", "ECLIPSE (forwards to " + ve.get("ECLIPSE_TARGET", "?") + ")")] if ve_inst else []
-    add("eclipse", "ECLIPSE", ve_inst, ve_inst and unit_active("ws-eclipse"), vep, "eclipse",
-        detail=(ve.get("ECLIPSE_SNI", "") + " · real certificate" if ve.get("ECLIPSE_SNI") and ve.get("ECLIPSE_SNI") != "eclipse.local"
-                else "self-signed certificate (pin via eclipse-info)") if ve_inst else "Not installed")
+    ve = eclipse_load()
+    ve_inst = eclipse_installed()
+    for mode in ("tls", "plain"):
+        s = ve[mode]
+        m = ECLIPSE_MODES[mode]
+        configured = bool(s["port"])
+        active = ve_inst and configured and unit_active(m["unit"])
+        ports = [_pe(s["port"], "tcp", f"{m['label']} (forwards to {s['target']})")] if configured else []
+        if not ve_inst:
+            detail = "Not installed"
+        elif mode == "tls":
+            detail = (ve["sni"] + " · real certificate" if ve["sni"] and ve["sni"] != "eclipse.local"
+                      else "self-signed certificate (pin via eclipse-info)")
+        else:
+            detail = "No TLS, no SNI, no certificate — only appropriate behind something that already terminates real TLS"
+        add("eclipse_" + mode, m["label"], ve_inst, active, ports, "eclipse", configured=configured, detail=detail)
     return out
 
 
@@ -3430,16 +2379,7 @@ def settings_overview():
         seen.add(k)
         rows.append({"service": "Other", "label": l["proc"] or "unknown process", "port": l["port"], "proto": l["proto"], "listening": True})
     info = panel_info()
-    dns = []
-    sd = sdns_load()
-    if sd["domain"]:
-        dns.append({"label": "SlowDNS (dnstt)", "domain": sd["domain"], "port": sd["public_port"], "records": dns_records(sd["domain"], info["ip"]),
-                    "pubkey": sdns_pubkey() if sdns_installed() else ""})
-    ss = ss_load()
-    if ss["domain"]:
-        dns.append({"label": "QUICStorm", "domain": ss["domain"], "port": ss["public_port"], "records": dns_records(ss["domain"], info["ip"]),
-                    "fingerprint": ss_fingerprint() if ss_installed() else ""})
-    return {"ok": True, "protocols": [{k: v for k, v in p.items() if k != "ports"} for p in protos], "ports": rows, "dns": dns,
+    return {"ok": True, "protocols": [{k: v for k, v in p.items() if k != "ports"} for p in protos], "ports": rows, "dns": [],
             "server": {"host": info["host"], "ip": info["ip"], "domain": info["domain"], "ssh_port": SSH_PORT, "ufw": ufw_active()}}
 
 
@@ -3457,13 +2397,9 @@ def report_text():
     L += ["", f"Server: {s['server']['host']} (IP {s['server']['ip']}), SSH port {s['server']['ssh_port']}", ""]
     return "\n".join(L)
 
-
-# ---- backup of every protocol (files are stored base64 inside the same JSON as the users)
-BACKUP_ITEMS = [(os.path.join(SSHWS_DIR, n), False) for n in
-                ("xray.json", "xray-config.json", "xray-usage.json", "ovpn.json", "slowdns.json", "slipstream.json")] + \
-               [(os.path.join(SSHWS_DIR, n), True) for n in ("ovpn", "slowdns", "slipstream", "udpcustom", "awg", "wg", "ethernova", "eclipse")] + \
-               [("/etc/amnezia/amneziawg/awg0.conf", False), ("/etc/wireguard/wg0.conf", False), ("/opt/ethernova/vpn_server.config", False)]
-BACKUP_RESTART = ("ws-xray", "ws-ovpn-udp", "ws-ovpn-tcp", "ws-ovpn-relay", "ws-ovpn-tls", "ws-udpcustom", "ws-awg", "ws-wg", "ws-eclipse")
+# ---- backup of everything (files are stored base64 inside the same JSON as the users)
+BACKUP_ITEMS = [(os.path.join(SSHWS_DIR, "eclipse"), True)]
+BACKUP_RESTART = ("ws-eclipse-tls", "ws-eclipse-plain")
 BACKUP_FILE_MAX = 524288
 BACKUP_TOTAL_MAX = 12 * 1024 * 1024
 
@@ -3501,16 +2437,10 @@ def backup_allowed(path):
     if not isinstance(path, str) or os.path.normpath(path) != path or not path.startswith("/"):
         return False
     return any(path == item or (is_dir and path.startswith(item + "/")) for item, is_dir in BACKUP_ITEMS)
-
-
 def backup_restore_files(files):
     if not isinstance(files, dict) or len(files) > 5000:
         raise ApiError("The protocol data in this backup is not valid")
     n = 0
-    en_stopped = False
-    if "/opt/ethernova/vpn_server.config" in files and unit_exists("ws-ethernova"):
-        run(["systemctl", "stop", "ws-ethernova"], timeout=40)
-        en_stopped = True
     for path, meta in files.items():
         if not backup_allowed(path) or not isinstance(meta, dict):
             continue
@@ -3534,20 +2464,10 @@ def backup_restore_files(files):
         except OSError as e:
             log(f"restore: could not write {path}: {e}")
     run(["systemctl", "daemon-reload"], timeout=20)
-    if en_stopped:
-        run(["systemctl", "start", "ws-ethernova"], timeout=40)
-    for fn, ok in ((sdns_apply, sdns_installed), (ss_apply, ss_installed)):
-        if ok():
-            try:
-                fn()
-            except ApiError as e:
-                log("restore: " + e.message)
     for u in BACKUP_RESTART:
         if unit_exists(u):
             run(["systemctl", "try-restart", u], timeout=60)
     return n
-
-
 def make_backup():
     with STORE_LOCK:
         users = read_users()
@@ -3670,8 +2590,6 @@ def restore_backup(body):
         result["protocol_files"] = backup_restore_files(data["protocols"])
     result["ok"] = True
     return result
-
-
 def change_credentials(conf, body):
     current = str(body.get("current_password", ""))
     if not verify_login(conf, conf["username"], current):
@@ -3688,574 +2606,6 @@ def change_credentials(conf, body):
         updated.update(make_hash(new_pw))
     save_conf(updated)
     return updated
-
-
-# ------------------------------------------------------------------ OpenVPN (native openvpn + PAM, same accounts as SSH)
-OVPN_DIR = os.path.join(SSHWS_DIR, "ovpn")
-OVPN_STORE = os.path.join(SSHWS_DIR, "ovpn.json")
-OVPN_PORT_KEYS = ("udp", "tcp", "relay", "tls")
-OVPN_LABELS = {"udp": "OpenVPN UDP", "tcp": "OpenVPN TCP", "relay": "HTTP relay (payload / proxy / WebSocket)",
-               "tls": "TLS front (SSL / TLS proxy / Secure WebSocket / SNI)"}
-OVPN_INT_TCP = 10195          # OpenVPN TCP daemon when it is only reached through the relay
-OVPN_INT_RELAY = 10194        # relay <- TLS front
-OVPN_NETS = {"udp": "10.8.0.0", "tcp": "10.9.0.0"}
-OVPN_SOCK = {"udp": "/run/ws-ovpn-udp.sock", "tcp": "/run/ws-ovpn-tcp.sock"}
-OVPN_UNITS = {"udp": "ws-ovpn-udp", "tcp": "ws-ovpn-tcp", "relay": "ws-ovpn-relay", "tls": "ws-ovpn-tls"}
-OVPN_LOCK = threading.RLock()
-OVPN_LIVE = {"sessions": [], "online": {}}
-OVPN_SEEN = {}
-
-
-def ovpn_installed():
-    return os.path.exists("/etc/systemd/system/ws-ovpn-tcp.service") and os.path.exists(os.path.join(OVPN_DIR, "ca.crt"))
-
-
-def ovpn_load():
-    try:
-        with open(OVPN_STORE) as f:
-            d = json.load(f)
-    except (OSError, ValueError):
-        d = {}
-    ports = d.get("ports") if isinstance(d.get("ports"), dict) else {}
-    return {"ports": {k: str(ports.get(k, "") or "") for k in OVPN_PORT_KEYS},
-            "sni": [s for s in d.get("sni", []) if isinstance(s, dict) and HOST_RE.match(str(s.get("name", "")))],
-            "dns": [x for x in d.get("dns", ["1.1.1.1", "8.8.8.8"]) if re.match(r"^[0-9.]{7,15}$", str(x))] or ["1.1.1.1", "8.8.8.8"]}
-
-
-def ovpn_save(st):
-    atomic_write(OVPN_STORE, json.dumps(st, indent=2), 0o600)
-
-
-def ovpn_ports():
-    return {k: v for k, v in ovpn_load()["ports"].items() if v}
-
-
-def ovpn_plugin():
-    for base in ("/usr/lib/openvpn", "/usr/lib/x86_64-linux-gnu/openvpn", "/usr/lib/aarch64-linux-gnu/openvpn", "/usr/lib64/openvpn"):
-        for root, _d, files in os.walk(base):
-            if "openvpn-plugin-auth-pam.so" in files:
-                return os.path.join(root, "openvpn-plugin-auth-pam.so")
-    return None
-
-
-def ovpn_group():
-    import grp
-    for g in ("nogroup", "nobody"):
-        try:
-            grp.getgrnam(g)
-            return g
-        except KeyError:
-            pass
-    return "nobody"
-
-
-def ovpn_setup_pki():
-    """Creates the CA, the server certificate and the tls-crypt key once. Re-running keeps them."""
-    os.makedirs(os.path.join(OVPN_DIR, "sni"), mode=0o700, exist_ok=True)
-    os.chmod(OVPN_DIR, 0o700)
-    p = lambda n: os.path.join(OVPN_DIR, n)
-    if not os.path.exists(p("ca.crt")):
-        for cmd in (
-            ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650", "-subj", "/CN=VPN-CA",
-             "-keyout", p("ca.key"), "-out", p("ca.crt")],
-            ["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=vpn-server", "-keyout", p("server.key"), "-out", p("server.csr")],
-        ):
-            rc, out = run(cmd, timeout=120)
-            if rc != 0:
-                raise ApiError("openssl failed: " + out, 500)
-        ext = "basicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyEncipherment\n"
-        atomic_write(p("ext.cnf"), ext, 0o600)
-        rc, out = run(["openssl", "x509", "-req", "-in", p("server.csr"), "-CA", p("ca.crt"), "-CAkey", p("ca.key"),
-                       "-CAcreateserial", "-days", "3650", "-extfile", p("ext.cnf"), "-out", p("server.crt")], timeout=60)
-        if rc != 0:
-            raise ApiError("openssl failed: " + out, 500)
-    if not os.path.exists(p("tc.key")):
-        rc, out = run(["openvpn", "--genkey", "tls-crypt", p("tc.key")], timeout=30)
-        if rc != 0:
-            rc, out = run(["openvpn", "--genkey", "--secret", p("tc.key")], timeout=30)
-        if rc != 0:
-            raise ApiError("could not create the tls-crypt key: " + out, 500)
-    for n in ("ca.key", "server.key", "tc.key"):
-        os.chmod(p(n), 0o600)
-    # the daemons run as nobody and re-read nothing after start, but persist-key needs them readable at start (root)
-
-
-def ovpn_conf(proto, st):
-    p = lambda n: os.path.join(OVPN_DIR, n)
-    ports = st["ports"]
-    if proto == "udp":
-        port, local, kind = ports["udp"], "0.0.0.0", "udp"
-    else:
-        public = ports["tcp"]
-        port, local, kind = (public, "0.0.0.0", "tcp-server") if public else (str(OVPN_INT_TCP), "127.0.0.1", "tcp-server")
-    lines = [
-        f"port {port}", f"proto {kind}", f"local {local}", "dev tun", f"server {OVPN_NETS[proto]} 255.255.255.0", "topology subnet",
-        f"ca {p('ca.crt')}", f"cert {p('server.crt')}", f"key {p('server.key')}", "dh none", f"tls-crypt {p('tc.key')}",
-        "tls-version-min 1.2", "verify-client-cert none", "username-as-common-name", "duplicate-cn",
-        f"plugin {ovpn_plugin()} ws-ovpn", "cipher AES-256-GCM", "ncp-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305", "auth SHA256",
-        "keepalive 10 60", "reneg-sec 0", "max-clients 1000",
-        'push "redirect-gateway def1 bypass-dhcp"',
-    ] + [f'push "dhcp-option DNS {d}"' for d in st["dns"]] + [
-        "user nobody", f"group {ovpn_group()}", "persist-key", "persist-tun", f"management {OVPN_SOCK[proto]} unix", "verb 3",
-    ]
-    lines += ["explicit-exit-notify 1"] if proto == "udp" else ["tcp-nodelay"]
-    return "\n".join(lines) + "\n"
-
-
-def ovpn_stunnel(st):
-    pem = PEM_FILE
-    out = ["foreground = yes", "client = no", "socket = a:SO_REUSEADDR=1", "socket = l:TCP_NODELAY=1", "socket = r:TCP_NODELAY=1", "",
-           "[ovpn-tls]", f"accept = {st['ports']['tls'] or 443}", f"connect = 127.0.0.1:{OVPN_INT_RELAY}", f"cert = {pem}"]
-    for i, s in enumerate(st["sni"]):
-        out += ["", f"[ovpn-sni-{i}]", f"sni = ovpn-tls:{s['name']}", f"connect = 127.0.0.1:{OVPN_INT_RELAY}",
-                f"cert = {os.path.join(OVPN_DIR, 'sni', s['file'])}"]
-    return "\n".join(out) + "\n"
-
-
-def ovpn_ufw(old, new):
-    if not ufw_active():
-        return
-    spec = lambda d: {(v, "udp" if k == "udp" else "tcp") for k, v in d.items() if v}
-    o, n = spec(old), spec(new)
-    for v, pr in o - n:
-        run(["ufw", "delete", "allow", f"{v}/{pr}"], timeout=15)
-    for v, pr in n - o:
-        run(["ufw", "allow", f"{v}/{pr}"], timeout=15)
-
-
-def ovpn_apply(st=None, old_ports=None):
-    with OVPN_LOCK:
-        if not ovpn_installed():
-            raise ApiError("OpenVPN is not installed. Re-run the installer.")
-        cur = ovpn_load()
-        st = st or cur
-        p = lambda n: os.path.join(OVPN_DIR, n)
-        ports = st["ports"]
-        if not ovpn_plugin():
-            raise ApiError("The OpenVPN PAM plugin was not found (apt install openvpn).", 500)
-        want_tcp = bool(ports["tcp"] or ports["relay"] or ports["tls"])
-        want_relay = bool(ports["relay"] or ports["tls"])
-        atomic_write(p("udp.conf"), ovpn_conf("udp", st), 0o600)
-        atomic_write(p("tcp.conf"), ovpn_conf("tcp", st), 0o600)
-        atomic_write(p("relay.env"), f"OVPN_RELAY_PORT={ports['relay'] or 0}\nOVPN_RELAY_INTERNAL={OVPN_INT_RELAY}\n"
-                     f"OVPN_TCP_PORT={ports['tcp'] or OVPN_INT_TCP}\n", 0o644)
-        atomic_write(p("stunnel.conf"), ovpn_stunnel(st), 0o600)
-        ovpn_save(st)
-        run(["systemctl", "daemon-reload"], timeout=20)
-        plan = (("tcp", want_tcp), ("relay", want_relay), ("tls", bool(ports["tls"])), ("udp", bool(ports["udp"])))
-        for key, on in plan:
-            unit = OVPN_UNITS[key]
-            if on:
-                run(["systemctl", "enable", unit], timeout=20)
-                run(["systemctl", "restart", unit], timeout=40)
-            else:
-                run(["systemctl", "disable", "--now", unit], timeout=30)
-        if any(ports.values()):
-            run(["systemctl", "enable", "--now", "ws-ovpn-nat"], timeout=30)
-            run(["systemctl", "restart", "ws-ovpn-nat"], timeout=30)
-        else:
-            run(["systemctl", "disable", "--now", "ws-ovpn-nat"], timeout=30)
-        ovpn_ufw({k: v for k, v in (old_ports if old_ports is not None else cur["ports"]).items()}, ports)
-        log("openvpn applied: " + ", ".join(f"{k}={v or 'off'}" for k, v in ports.items()))
-
-
-def ovpn_validate(body):
-    conf = CONF or load_conf() or {}
-    new = {}
-    for k in OVPN_PORT_KEYS:
-        raw = str(body.get(k, "") or "").strip()
-        if not raw:
-            new[k] = ""
-            continue
-        if not raw.isdigit() or not 1 <= int(raw) <= 65535:
-            raise ApiError(f"{OVPN_LABELS[k]} port must be a number from 1 to 65535")
-        new[k] = str(int(raw))
-    tcp_like = [new[k] for k in ("tcp", "relay", "tls") if new[k]]
-    if len(tcp_like) != len(set(tcp_like)):
-        raise ApiError("TCP, relay and TLS each need their own port")
-    if new["tls"] and not os.path.exists(PEM_FILE):
-        raise ApiError("No TLS certificate was found. Re-run the installer to create one.")
-    reserved = {str(conf.get("port", "")): "the panel", str(SSH_PORT): "OpenSSH", str(INTERNAL_WS): "the internal WebSocket link",
-                str(XRAY_API_PORT): "the Xray API", str(OVPN_INT_TCP): "the internal OpenVPN link", str(OVPN_INT_RELAY): "the internal relay link",
-                str(UDPGW_DEFAULT): "UDPGW"}
-    for k, v in ports_current().items():
-        if v:
-            reserved[v] = PORT_LABELS[k]
-    for ib in xray_load()["inbounds"]:
-        reserved[str(ib["port"])] = "an Xray inbound"
-    owned = ovpn_ports()
-    for k, v in new.items():
-        if not v:
-            continue
-        tcp = k != "udp"
-        if tcp and v in reserved:
-            raise ApiError(f"Port {v} is used by {reserved[v]}")
-        if tcp and owned.get(k) != v and not port_bindable(int(v)):
-            raise ApiError(f"Port {v} is already in use by another service")
-        if not tcp and owned.get(k) != v:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                try:
-                    s.bind(("0.0.0.0", int(v)))
-                except OSError:
-                    raise ApiError(f"UDP port {v} is already in use by another service")
-    return new
-
-
-def ovpn_set_ports(body):
-    with OVPN_LOCK:
-        st = ovpn_load()
-        old = dict(st["ports"])
-        st["ports"] = ovpn_validate(body)
-        ovpn_apply(st, old)
-
-
-def ovpn_add_sni(body):
-    name = str(body.get("name", "")).strip().lower()
-    if not name or not re.match(r"^([a-z0-9*]([a-z0-9-]*[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]*[a-z0-9])?$", name) or len(name) > 200:
-        raise ApiError("Enter a valid server name, for example cdn.example.com")
-    with OVPN_LOCK:
-        st = ovpn_load()
-        if any(s["name"] == name for s in st["sni"]):
-            raise ApiError("That server name is already configured")
-        fname = re.sub(r"[^a-z0-9.-]", "_", name) + ".pem"
-        path = os.path.join(OVPN_DIR, "sni", fname)
-        cert, key = str(body.get("cert", "")).strip(), str(body.get("key", "")).strip()
-        if cert or key:
-            if "BEGIN CERTIFICATE" not in cert or "PRIVATE KEY" not in key or len(cert) > 60000 or len(key) > 20000:
-                raise ApiError("Paste both the certificate (full chain) and the private key in PEM format")
-            atomic_write(path, key + "\n" + cert + "\n", 0o600)
-            rc, out = run(["openssl", "x509", "-noout", "-in", path], timeout=10)
-            if rc != 0:
-                os.remove(path)
-                raise ApiError("That certificate could not be read")
-            source = "uploaded"
-        else:
-            tk, tc = path + ".key", path + ".crt"
-            rc, out = run(["openssl", "req", "-new", "-x509", "-days", "3650", "-nodes", "-subj", f"/CN={name}",
-                           "-addext", f"subjectAltName=DNS:{name}", "-keyout", tk, "-out", tc], timeout=60)
-            if rc != 0:
-                raise ApiError("Could not create a certificate: " + out, 500)
-            atomic_write(path, read_text(tk) + "\n" + read_text(tc) + "\n", 0o600)
-            os.remove(tk)
-            os.remove(tc)
-            source = "self-signed"
-        st["sni"].append({"name": name, "file": fname, "source": source})
-        ovpn_save(st)
-        if st["ports"]["tls"]:
-            ovpn_apply(st)
-
-
-def ovpn_delete_sni(body):
-    name = str(body.get("name", "")).strip().lower()
-    with OVPN_LOCK:
-        st = ovpn_load()
-        gone = [s for s in st["sni"] if s["name"] == name]
-        if not gone:
-            raise ApiError("Unknown server name", 404)
-        st["sni"] = [s for s in st["sni"] if s["name"] != name]
-        for s in gone:
-            try:
-                os.remove(os.path.join(OVPN_DIR, "sni", s.get("file", "")))
-            except OSError:
-                pass
-        ovpn_save(st)
-        if st["ports"]["tls"]:
-            ovpn_apply(st)
-
-
-OVPN_METHODS = [
-    ("tcp", "OpenVPN TCP", "tcp", "Standard OpenVPN TCP server."),
-    ("udp", "OpenVPN UDP", "udp", "Standard OpenVPN UDP server."),
-    ("payload", "OpenVPN + Payload", "relay", "Client app sends the payload to the relay port; the relay answers and tunnels to OpenVPN."),
-    ("http_proxy", "OpenVPN + HTTP Proxy", "relay", "Use the relay as the HTTP proxy (CONNECT). Only OpenVPN is reachable through it."),
-    ("tls_proxy", "OpenVPN + TLS Proxy", "tls", "HTTP proxy / payload inside TLS."),
-    ("ssl", "OpenVPN + TLS/SSL", "tls", "TLS wrapper (stunnel). Raw OpenVPN inside TLS."),
-    ("ws", "OpenVPN + WebSocket", "relay", "WebSocket-to-TCP bridge (HTTP Upgrade, plain or framed)."),
-    ("wss", "OpenVPN + Secure WebSocket", "tls", "WebSocket-to-TCP bridge inside TLS."),
-    ("smart", "OpenVPN + Smart Payload", "relay", "Payload-aware relay: extra requests and padding before OpenVPN are dropped."),
-    ("sni", "Custom SNI", "tls", "TLS front with a certificate per server name; set the same name as SNI in the app."),
-]
-
-
-def ovpn_payload(mid, host):
-    crlf = "[crlf]"
-    if mid in ("ws", "wss"):
-        return f"GET / HTTP/1.1{crlf}Host: {host}{crlf}Upgrade: websocket{crlf}Connection: Upgrade{crlf}{crlf}"
-    if mid == "smart":
-        return f"GET / HTTP/1.1{crlf}Host: {host}{crlf}Upgrade: websocket{crlf}{crlf}[split]GET / HTTP/1.1{crlf}Host: {host}{crlf}{crlf}"
-    if mid in ("payload", "tls_proxy"):
-        return f"GET / HTTP/1.1{crlf}Host: {host}{crlf}Connection: Keep-Alive{crlf}{crlf}"
-    if mid == "http_proxy":
-        return f"CONNECT {host}:443 HTTP/1.1{crlf}Host: {host}{crlf}{crlf}"
-    return ""
-
-
-def ovpn_overview():
-    installed = ovpn_installed()
-    st = ovpn_load()
-    info = panel_info()
-    host = info["host"]
-    active = {k: bool(st["ports"][k]) and run(["systemctl", "is-active", OVPN_UNITS[k]], timeout=5)[1] == "active" for k in OVPN_PORT_KEYS}
-    methods = []
-    for mid, title, pk, desc in OVPN_METHODS:
-        port = st["ports"].get(pk, "")
-        methods.append({"id": mid, "title": title, "desc": desc, "port": port, "on": bool(port) and active[pk],
-                        "payload": ovpn_payload(mid, host), "tls": pk == "tls",
-                        "sni": [s["name"] for s in st["sni"]] if mid == "sni" else ([host] if pk == "tls" and host else [])})
-    return {"ok": True, "installed": installed, "host": host, "ports": st["ports"], "active": active, "labels": OVPN_LABELS,
-            "methods": methods, "sni": [{"name": s["name"], "source": s.get("source", "")} for s in st["sni"]], "dns": st["dns"],
-            "sessions": OVPN_LIVE["sessions"], "plugin": bool(ovpn_plugin()), "has_cert": os.path.exists(PEM_FILE)}
-
-
-def ovpn_profile(mid):
-    st = ovpn_load()
-    host = panel_info()["host"]
-    meta = next((m for m in OVPN_METHODS if m[0] == mid), None)
-    if not meta or not ovpn_installed():
-        raise ApiError("Unknown connection method", 404)
-    port = st["ports"].get(meta[2], "")
-    if not port:
-        raise ApiError(f"{meta[1]} is off. Choose a port first.")
-    proto = "udp" if mid == "udp" else "tcp"
-    lines = ["client", "dev tun", f"proto {proto}", f"remote {host} {port}", "nobind", "resolv-retry infinite", "persist-key", "persist-tun",
-             "auth-user-pass", "setenv CLIENT_CERT 0", "remote-cert-tls server", "cipher AES-256-GCM", "auth SHA256", "reneg-sec 0",
-             "verb 3"]
-    if proto == "udp":
-        lines.append("explicit-exit-notify 1")
-    if mid == "http_proxy":
-        lines.append(f"http-proxy {host} {port}")
-    if mid in ("payload", "http_proxy", "tls_proxy", "ws", "wss", "smart"):
-        lines.append("# Payload for the app (HTTP Injector / HTTP Custom style): " + ovpn_payload(mid, host))
-    if meta[2] == "tls":
-        lines.append("# SNI for the app: " + ", ".join(s["name"] for s in st["sni"]) if mid == "sni" and st["sni"] else f"# SNI for the app: {host}")
-    body = "\n".join(lines) + "\n"
-    body += "<ca>\n" + read_text(os.path.join(OVPN_DIR, "ca.crt")) + "\n</ca>\n"
-    body += "<tls-crypt>\n" + read_text(os.path.join(OVPN_DIR, "tc.key")) + "\n</tls-crypt>\n"
-    return {"ok": True, "filename": f"{mid}-{host}.ovpn", "text": body}
-
-
-def ovpn_mgmt(proto, cmds, wait_end):
-    """Talk to one daemon's management socket. Returns the output of the last command."""
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(3)
-    try:
-        s.connect(OVPN_SOCK[proto])
-        buf = b""
-        out = ""
-        for c in cmds:
-            s.sendall(c.encode() + b"\n")
-            buf = b""
-            while True:
-                chunk = s.recv(65536)
-                if not chunk:
-                    break
-                buf += chunk
-                text = buf.decode(errors="replace")
-                if (wait_end and "\nEND" in text) or re.search(r"^(SUCCESS|ERROR):", text, re.M):
-                    break
-            out = buf.decode(errors="replace")
-        s.sendall(b"quit\n")
-        return out
-    finally:
-        s.close()
-
-
-def ovpn_tick():
-    """Every few seconds: read sessions, add their traffic to the users' totals, drop sessions that must not continue."""
-    if not ovpn_installed():
-        return
-    sessions, online = [], collections.Counter()
-    users = read_users()
-    for proto in ("udp", "tcp"):
-        if not os.path.exists(OVPN_SOCK[proto]):
-            continue
-        try:
-            text = ovpn_mgmt(proto, ["status 2"], True)
-        except OSError:
-            continue
-        for line in text.splitlines():
-            f = line.split(",")
-            if len(f) < 12 or f[0] != "CLIENT_LIST":
-                continue
-            name, real, rx, tx, since, cid = f[1], f[2], int(f[5] or 0), int(f[6] or 0), int(f[8] or 0), f[10]
-            if name not in users:
-                try:
-                    ovpn_mgmt(proto, [f"client-kill {cid}"], False)
-                except OSError:
-                    pass
-                continue
-            key = (proto, cid, since)
-            prev = OVPN_SEEN.get(key)
-            d_rx, d_tx = ((rx, tx) if OVPN_LIVE.get("init") else (0, 0)) if prev is None else (max(0, rx - prev[0]), max(0, tx - prev[1]))
-            OVPN_SEEN[key] = (rx, tx)
-            if d_rx or d_tx:
-                with TRACKER.lock:
-                    t = TRACKER.totals.setdefault(name, {"up": 0, "down": 0})
-                    t["up"] += d_rx
-                    t["down"] += d_tx
-                    TRACKER.dirty = True
-            online[name] += 1
-            sessions.append({"user": name, "ip": real.rsplit(":", 1)[0], "proto": proto, "since": since, "rx": rx, "tx": tx, "cid": cid})
-    live = {(s["proto"], s["cid"], s["since"]) for s in sessions}
-    for k in [k for k in OVPN_SEEN if k not in live]:
-        del OVPN_SEEN[k]
-    # blocked (paused / over quota) users and users over their connection limit
-    by_user = collections.defaultdict(list)
-    for s in sessions:
-        by_user[s["user"]].append(s)
-    for name, ss in by_user.items():
-        victims = []
-        if blocked_reason(name):
-            victims = ss
-        elif len(ss) > users[name]["max"]:
-            victims = sorted(ss, key=lambda s: s["since"], reverse=True)[:len(ss) - users[name]["max"]]
-        for s in victims:
-            try:
-                ovpn_mgmt(s["proto"], [f"client-kill {s['cid']}"], False)
-            except OSError:
-                pass
-    OVPN_LIVE["init"] = True
-    OVPN_LIVE["sessions"] = sessions
-    OVPN_LIVE["online"] = dict(online)
-
-
-# ------------------------------------------------------------------ SlowDNS (dnstt: DoH / DoT / UDP resolvers, Noise public key)
-SDNS_DIR = os.path.join(SSHWS_DIR, "slowdns")
-SDNS_STORE = os.path.join(SSHWS_DIR, "slowdns.json")
-SDNS_BIN = "/usr/local/bin/dnstt-server"
-SDNS_UNIT = "ws-slowdns"
-SDNS_INTERNAL = 5300           # dnstt listens here; the public DNS port is redirected to it
-SDNS_LOCK = threading.RLock()
-SDNS_DOMAIN_RE = re.compile(r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
-
-
-def sdns_installed():
-    return os.path.exists(SDNS_BIN) and os.path.exists(f"/etc/systemd/system/{SDNS_UNIT}.service")
-
-
-def sdns_load():
-    try:
-        with open(SDNS_STORE) as f:
-            d = json.load(f)
-    except (OSError, ValueError):
-        d = {}
-    if not isinstance(d, dict):
-        d = {}
-    return {"domain": str(d.get("domain", "") or ""), "engine": d.get("engine") if d.get("engine") in ("ssh", "xray") else "ssh",
-            "xray_port": str(d.get("xray_port", "") or ""), "public_port": str(d.get("public_port", "") or "53"),
-            "mtu": str(d.get("mtu", "") or "1232")}
-
-
-def sdns_save(st):
-    atomic_write(SDNS_STORE, json.dumps(st, indent=2), 0o600)
-
-
-def sdns_pubkey():
-    return read_text(os.path.join(SDNS_DIR, "server.pub"))
-
-
-def sdns_genkey(force=False):
-    os.makedirs(SDNS_DIR, exist_ok=True)
-    priv, pub = os.path.join(SDNS_DIR, "server.key"), os.path.join(SDNS_DIR, "server.pub")
-    if not force and os.path.exists(priv) and os.path.exists(pub):
-        return
-    for p in (priv, pub):
-        if os.path.exists(p):
-            os.remove(p)
-    rc, out = run([SDNS_BIN, "-gen-key", "-privkey-file", priv, "-pubkey-file", pub], timeout=20)
-    if rc != 0 or not os.path.exists(pub):
-        raise ApiError("Could not create the SlowDNS key pair: " + out, 500)
-    os.chmod(priv, 0o600)
-    os.chmod(pub, 0o644)
-
-
-def sdns_target(st):
-    return f"127.0.0.1:{SSH_PORT if st['engine'] == 'ssh' else st['xray_port']}"
-
-
-def sdns_validate(body):
-    domain = str(body.get("domain", "") or "").strip().lower().strip(".")
-    engine = str(body.get("engine", "ssh"))
-    if engine not in ("ssh", "xray"):
-        raise ApiError("Engine must be SSH or Xray")
-    if domain and not SDNS_DOMAIN_RE.match(domain):
-        raise ApiError("Enter the nameserver, for example ns.coldplay.com")
-    try:
-        mtu = int(body.get("mtu") or 1232)
-        public = int(body.get("public_port") or 53)
-    except (TypeError, ValueError):
-        raise ApiError("Port and MTU must be numbers")
-    if not 512 <= mtu <= 1400:
-        raise ApiError("MTU must be between 512 and 1400")
-    if not 1 <= public <= 65535 or public == SDNS_INTERNAL:
-        raise ApiError("Public UDP port must be from 1 to 65535 (not %d)" % SDNS_INTERNAL)
-    if str(public) == ovpn_ports().get("udp"):
-        raise ApiError(f"UDP port {public} is used by OpenVPN UDP")
-    sst = ss_load()
-    if sst["domain"] and domain and str(public) == sst["public_port"]:
-        raise ApiError(f"UDP port {public} is used by QUICStorm. Only one DNS tunnel can own port 53 on one IP address: give one of them another port.")
-    xp = ""
-    if engine == "xray":
-        xp = str(body.get("xray_port", "") or "").strip()
-        ports = {str(ib["port"]): ib for ib in xray_load()["inbounds"]}
-        if xp not in ports:
-            raise ApiError("Choose one of your Xray inbounds (create it in Xray Manager first)")
-    return {"domain": domain, "engine": engine, "xray_port": xp, "public_port": str(public), "mtu": str(mtu)}
-
-
-def sdns_apply(st=None, old=None):
-    with SDNS_LOCK:
-        if not sdns_installed():
-            raise ApiError("SlowDNS is not installed. Re-run the installer (needs Go to build dnstt).")
-        cur = sdns_load()
-        st = st or cur
-        old = old or cur
-        sdns_genkey()
-        atomic_write(os.path.join(SDNS_DIR, "slowdns.env"),
-                     f"SDNS_DOMAIN={st['domain'] or 'unset.invalid'}\nSDNS_TARGET={sdns_target(st)}\nSDNS_MTU={st['mtu']}\n", 0o644)
-        atomic_write(os.path.join(SDNS_DIR, "nat.env"), f"PUBLIC_PORT={st['public_port']}\nINTERNAL_PORT={SDNS_INTERNAL}\n", 0o644)
-        sdns_save(st)
-        run(["systemctl", "daemon-reload"], timeout=20)
-        if st["domain"]:
-            run(["systemctl", "enable", SDNS_UNIT], timeout=20)
-            run(["systemctl", "restart", SDNS_UNIT], timeout=40)
-        else:
-            run(["systemctl", "disable", "--now", SDNS_UNIT], timeout=30)
-        if ufw_active():
-            if old["domain"] and (not st["domain"] or old["public_port"] != st["public_port"]):
-                run(["ufw", "delete", "allow", old["public_port"] + "/udp"], timeout=15)
-            if st["domain"]:
-                run(["ufw", "allow", st["public_port"] + "/udp"], timeout=15)
-                run(["ufw", "allow", f"{SDNS_INTERNAL}/udp"], timeout=15)
-            elif old["domain"]:
-                run(["ufw", "delete", "allow", f"{SDNS_INTERNAL}/udp"], timeout=15)
-        log("slowdns applied: " + (st["domain"] or "off"))
-
-
-def sdns_save_settings(body):
-    with SDNS_LOCK:
-        old = sdns_load()
-        sdns_apply(sdns_validate(body), old)
-
-
-def sdns_regen():
-    with SDNS_LOCK:
-        if not sdns_installed():
-            raise ApiError("SlowDNS is not installed.")
-        sdns_genkey(force=True)
-        if sdns_load()["domain"]:
-            run(["systemctl", "restart", SDNS_UNIT], timeout=40)
-
-
-def sdns_overview():
-    st = sdns_load()
-    inst = sdns_installed()
-    info = panel_info()
-    return {"ok": True, "installed": inst, **st, "enabled": bool(st["domain"]),
-            "active": inst and run(["systemctl", "is-active", SDNS_UNIT], timeout=5)[1] == "active",
-            "pubkey": sdns_pubkey() if inst else "", "host": info["host"], "ip": info["ip"], "ssh_port": SSH_PORT,
-            "inbounds": [{"port": ib["port"], "remark": ib.get("remark", ""), "protocol": ib["protocol"], "network": ib["network"]}
-                         for ib in xray_load()["inbounds"]]}
 
 
 # --------------------------------------------------------------------------- HTTP
@@ -4441,23 +2791,11 @@ class Handler(BaseHTTPRequestHandler):
                                         "tracking": TRACKER.ok})
             if rel == "/ports":
                 return self.json_reply({"ok": True, **ports_info()})
-            if rel == "/xray":
-                return self.json_reply(xray_overview())
-            if rel == "/ovpn":
-                return self.json_reply(ovpn_overview())
-            if rel == "/slowdns":
-                return self.json_reply(sdns_overview())
-            if rel == "/slipstream":
-                return self.json_reply(ss_overview())
-            if rel == "/udpcustom":
-                return self.json_reply(udpc_overview())
             if rel == "/eclipse":
                 return self.json_reply(eclipse_overview())
             if rel == "/protocols":
                 prs = protocols_status()
-                return self.json_reply({"ok": True, "protocols": [{k: v for k, v in p.items() if k != "ports"} for p in prs],
-                                        "counts": {"xray_inbounds": len(xray_load()["inbounds"]) if xray_installed() else 0,
-                                                   "wg_clients": wgc_count("wg"), "awg_clients": wgc_count("awg")}})
+                return self.json_reply({"ok": True, "protocols": [{k: v for k, v in p.items() if k != "ports"} for p in prs]})
             if rel == "/overview":
                 return self.json_reply(settings_overview())
             if rel == "/backup":
@@ -4468,22 +2806,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail("Not found", 404)
 
         if method == "POST":
-            if rel == "/xray/export-qr":
-                link = self.read_json().get("link")
-                if not isinstance(link, str) or not link.startswith(("vless://", "vmess://", "trojan://", "ss://")) or len(link.encode("utf-8")) > 2000:
-                    raise ApiError("Invalid or oversized connection link")
-                import io
-                import qrcode
-                from qrcode.exceptions import DataOverflowError
-                qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=8, border=4)
-                try:
-                    qr.add_data(link)
-                    qr.make(fit=True)
-                except DataOverflowError:
-                    raise ApiError("Connection link is too long for a QR code")
-                buf = io.BytesIO()
-                qr.make_image(fill_color="black", back_color="white").save(buf, format="PNG")
-                return self.json_reply({"ok": True, "png": base64.b64encode(buf.getvalue()).decode("ascii")})
             if rel == "/logout":
                 SESSIONS.drop(token)
                 return self.json_reply({"ok": True}, extra=[(
@@ -4499,63 +2821,13 @@ class Handler(BaseHTTPRequestHandler):
                 CONF = change_credentials(CONF, self.read_json())
                 SESSIONS.drop_all()
                 return self.json_reply({"ok": True, "relogin": True})
-            if rel == "/xray/install":
-                return self.json_reply(xray_start_install())
-            if rel == "/slowdns":
-                sdns_save_settings(self.read_json())
-                return self.json_reply(sdns_overview())
-            if rel == "/slowdns/regen-key":
-                sdns_regen()
-                return self.json_reply(sdns_overview())
-            if rel == "/slipstream":
-                ss_save_settings(self.read_json())
-                return self.json_reply(ss_overview())
-            if rel == "/slipstream/regen-cert":
-                ss_regen()
-                return self.json_reply(ss_overview())
             if rel == "/eclipse":
-                eclipse_save_settings(self.read_json())
+                body = self.read_json()
+                eclipse_save_settings(str(body.get("mode", "")), body)
                 return self.json_reply(eclipse_overview())
             if rel == "/eclipse/regen-psk":
                 eclipse_regen_psk()
                 return self.json_reply(eclipse_overview())
-            if rel == "/wgc":
-                return self.json_reply(wgc_api(self.read_json()))
-            if rel == "/ovpn/ports":
-                ovpn_set_ports(self.read_json())
-                return self.json_reply(ovpn_overview())
-            if rel == "/ovpn/profile":
-                return self.json_reply(ovpn_profile(str(self.read_json().get("method", ""))))
-            if rel == "/ovpn/sni":
-                ovpn_add_sni(self.read_json())
-                return self.json_reply(ovpn_overview())
-            if rel == "/ovpn/sni/delete":
-                ovpn_delete_sni(self.read_json())
-                return self.json_reply(ovpn_overview())
-            if rel == "/xray/inbounds":
-                return self.json_reply(xray_add_inbound(self.read_json()))
-            m = re.match(r"^/xray/inbounds/(\d+)/(update|delete|toggle|reset-usage|clients)$", rel)
-            if m:
-                iid, action = int(m.group(1)), m.group(2)
-                if action == "update":
-                    return self.json_reply(xray_update_inbound(iid, self.read_json()))
-                if action == "delete":
-                    return self.json_reply(xray_delete_inbound(iid))
-                if action == "toggle":
-                    return self.json_reply(xray_toggle_inbound(iid))
-                if action == "reset-usage":
-                    return self.json_reply(xray_reset_inbound(iid))
-                return self.json_reply(xray_add_client(iid, self.read_json()))
-            m = re.match(r"^/xray/inbounds/(\d+)/clients/([A-Za-z0-9_.-]{1,48})/(update|delete|toggle|reset-usage)$", rel)
-            if m:
-                iid, email, action = int(m.group(1)), m.group(2), m.group(3)
-                if action == "update":
-                    return self.json_reply(xray_update_client(iid, email, self.read_json()))
-                if action == "delete":
-                    return self.json_reply(xray_delete_client(iid, email))
-                if action == "toggle":
-                    return self.json_reply(xray_toggle_client(iid, email))
-                return self.json_reply(xray_reset_client(iid, email))
             m = re.match(r"^/users/([A-Za-z0-9_-]{3,32})/(update|delete|reset-usage|pause|resume)$", rel)
             if m:
                 name, action = m.groups()
@@ -4571,6 +2843,8 @@ class Handler(BaseHTTPRequestHandler):
                 sync_lock(name)        # the user may have been blocked only because of the data limit
                 return self.json_reply({"ok": True})
         return self.fail("Not found", 404)
+
+
 
 
 class Server(ThreadingHTTPServer):
@@ -4602,13 +2876,11 @@ def serve():
 
     def stop(*_):
         TRACKER.save()
-        XT.save()
         os._exit(0)
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     TRACKER.start()
-    XT.start()
     STATS.start()
     log(f"SSH Manager {VERSION} listening on port {CONF['port']} ({'https' if TLS_ON else 'http'})")
     httpd.serve_forever()
@@ -4628,58 +2900,6 @@ def cli(argv):
         except ApiError as e:
             print("error=" + str(e))
             return 1
-        return 0
-    if cmd == "setup-xray":
-        if not xray_installed():
-            print("error=Xray-core is not installed")
-            return 1
-        xray_unit()
-        with XLOCK:
-            cfg, eff = xray_build(xray_load())
-            try:
-                xray_sync(cfg, eff)
-            except ApiError as e:
-                print("error=" + e.message)
-                return 1
-        print("version=" + xray_version())
-        return 0
-    if cmd == "setup-ovpn":
-        try:
-            ovpn_setup_pki()
-            if not os.path.exists(OVPN_STORE):
-                ovpn_save(ovpn_load())
-            ovpn_apply()
-        except ApiError as e:
-            print("error=" + e.message)
-            return 1
-        print("ok=1")
-        return 0
-    if cmd == "setup-slowdns":
-        try:
-            if not sdns_installed():
-                print("error=dnstt is not installed")
-                return 1
-            sdns_genkey()
-            if not os.path.exists(SDNS_STORE):
-                sdns_save(sdns_load())
-            sdns_apply()
-        except ApiError as e:
-            print("error=" + e.message)
-            return 1
-        print("ok=1")
-        return 0
-    if cmd == "setup-slipstream":
-        try:
-            if not ss_installed():
-                print("error=the QUICStorm server is not installed")
-                return 1
-            if not os.path.exists(SS_STORE):
-                atomic_write(SS_STORE, json.dumps(ss_load()), 0o600)
-            ss_apply()
-        except ApiError as e:
-            print("error=" + e.message)
-            return 1
-        print("ok=1")
         return 0
     if cmd == "report":
         print(report_text())
@@ -4703,8 +2923,6 @@ def cli(argv):
             return 1
         print("ok=1 users=%d protocol_files=%s" % (len(r["created"]) + len(r["updated"]), r.get("protocol_files", 0)))
         return 0
-    if cmd == "install-xray":
-        return 0 if xray_install_run(lambda s: print(s, flush=True)) else 1
     conf = load_conf()
     if cmd == "init":
         password = None
@@ -5435,14 +3653,6 @@ function showLogin(message) {
 const PAGES = {
   dashboard: { title: 'Dashboard', icon: 'dashboard', render: pageDashboard },
   ssh: { title: 'SSH Manager', icon: 'p_ssh', render: pageSsh },
-  xray: { title: 'Xray Manager', icon: 'p_xray', render: pageXray },
-  openvpn: { title: 'OpenVPN Manager', icon: 'p_openvpn', render: pageOvpn },
-  wireguard: { title: 'WireGuard Manager', icon: 'p_wireguard', render: (r) => pageWgc(r, 'wg') },
-  amneziawg: { title: 'AmneziaWG Manager', icon: 'p_amneziawg', render: (r) => pageWgc(r, 'awg') },
-  udpcustom: { title: 'UDP Custom', icon: 'p_udpcustom', render: pageUdpc },
-  ethernova: { title: 'EtherNova Manager', icon: 'p_ethernova', render: (r) => pageWgc(r, 'ethernova') },
-  slipstream: { title: 'QUICStorm Manager', icon: 'p_quicstorm', render: pageSlipstream },
-  slowdns: { title: 'SlowDNS Manager', icon: 'p_slowdns', render: pageSlowdns },
   eclipse: { title: 'ECLIPSE Manager', icon: 'server', render: pageEclipse },
   backup: { title: 'Backup & Restore', icon: 'backup', render: pageBackup },
   settings: { title: 'Settings', icon: 'settings', render: pageSettings },
@@ -5525,7 +3735,7 @@ async function pageDashboard(root) {
   const netTotals = h('div', { class: 'hint', text: '' });
   const sys = kvList([['host', 'Hostname'], ['os', 'Operating system'], ['kernel', 'Kernel'], ['cpu', 'Processor'],
     ['load', 'Load average'], ['uptime', 'Uptime'], ['ip', 'IP address'], ['conn', 'TCP / UDP sockets']]);
-  const ssh = kvList([['users', 'User accounts (SSH, OpenVPN, UDP)'], ['xin', 'Xray inbounds'], ['wgc', 'WireGuard clients'], ['awgc', 'AmneziaWG clients'], ['online', 'Online now'], ['conns', 'Active connections'], ['expired', 'Expired accounts'], ['paused', 'Paused users'], ['overq', 'Over data limit'],
+  const ssh = kvList([['users', 'User accounts'], ['online', 'Online now'], ['conns', 'Active connections'], ['expired', 'Expired accounts'], ['paused', 'Paused users'], ['overq', 'Over data limit'],
     ['up', 'Uploaded (all users)'], ['down', 'Downloaded (all users)']]);
   const services = h('div', { class: 'svc' });
   const protoBox = h('div');
@@ -5548,7 +3758,6 @@ async function pageDashboard(root) {
   const tick = async () => {
     const [s, u, pr] = await Promise.all([api('/status'), api('/users'), api('/protocols')]);
     protoBox.replaceChildren(protocolCards(pr.protocols));
-    ssh.set('xin', String(pr.counts.xray_inbounds)); ssh.set('wgc', String(pr.counts.wg_clients)); ssh.set('awgc', String(pr.counts.awg_clients));
     g.cpu.set(s.cpu, `${s.cores} core${s.cores > 1 ? 's' : ''} · load ${s.load[0]}`);
     g.mem.set(pct(s.mem.used, s.mem.total), `${fmtBytes(s.mem.used)} / ${fmtBytes(s.mem.total)}`);
     g.swap.set(pct(s.mem.swap_used, s.mem.swap_total), s.mem.swap_total ? `${fmtBytes(s.mem.swap_used)} / ${fmtBytes(s.mem.swap_total)}` : 'No swap configured');
@@ -5573,7 +3782,6 @@ async function pageDashboard(root) {
   state.timers.push(setInterval(() => tick().catch(() => {}), 3000));
 }
 
-
 /* ------------------------------------------------------------------ protocols */
 
 /* ------------------------------------------------------------------ protocols overview */
@@ -5581,8 +3789,8 @@ async function pageDashboard(root) {
 const STATE_TEXT = { active: 'Running', off: 'Stopped', unset: 'Not configured', missing: 'Not installed' };
 
 function protocolCards(list) {
-  const icons = { ssh: 'p_ssh', xray: 'p_xray', openvpn: 'p_openvpn', wireguard: 'p_wireguard', amneziawg: 'p_amneziawg', udpcustom: 'p_udpcustom', slowdns: 'p_slowdns', slipstream: 'p_quicstorm', ethernova: 'p_ethernova', eclipse: 'server' };
-  const tints = { ssh: '#60a5fa', xray: '#00d9ff', openvpn: '#ff983d', wireguard: '#ef5350', amneziawg: '#ff7043', udpcustom: '#ffca28', slowdns: '#00e69a', slipstream: '#26c6da', ethernova: '#7c4dff', eclipse: '#ab47bc' };
+  const icons = { ssh: 'p_ssh', eclipse_tls: 'server', eclipse_plain: 'server' };
+  const tints = { ssh: '#60a5fa', eclipse_tls: '#ab47bc', eclipse_plain: '#8e24aa' };
   return h('div', { class: 'proto-grid' }, list.map((p) =>
     h('a', { class: 'proto', href: '#/' + p.page },
       h('div', { class: 'pico', style: tints[p.key] ? 'color:' + tints[p.key] : '' }, icon(icons[p.key] || 'server')),
@@ -5615,68 +3823,6 @@ function recordsCard(title, d) {
       h('tbody', null, d.records.map((r) => h('tr', null, h('td', { text: r.type }), h('td', { class: 'mono', text: r.name }), h('td', { class: 'mono', text: r.value })))))),
     h('p', { class: 'hint', text: `Create these at your DNS provider (turn the CDN proxy / orange cloud OFF). Resolvers then send queries for ${d.domain} to this server on UDP ${d.port}.` }));
 }
-
-/* ------------------------------------------------------------------ WireGuard / AmneziaWG */
-
-async function pageWgc(root, kind) {
-  const call = (body) => api('/wgc', { method: 'POST', body: Object.assign({ kind }, body) });
-  const d = await call({ action: 'list' });
-  const label = d.label;
-  if (!d.installed) {
-    root.replaceChildren(h('div', { class: 'card' }, cardTitle('key', label + ' Manager'),
-      h('p', { text: `${label} is not installed on this server. Re-run the installer to add it.` })));
-    return;
-  }
-  const name = h('input', { class: 'input', placeholder: 'client name, for example phone1', maxlength: '32', spellcheck: 'false', autocapitalize: 'none' });
-  const result = h('div');
-  const showConfig = (n, text) => result.replaceChildren(h('div', { class: 'card section-gap' }, cardTitle('key', `Profile: ${n}`),
-    h('p', { class: 'hint', text: `Import this in the app (Settings > ${label}) or in the official ${label} app.` }), textBox(text, 14),
-    h('div', { class: 'section-gap' }, h('button', { class: 'btn btn-sm', type: 'button', onclick: () => downloadText(n + (kind === 'ethernova' ? '.txt' : '.conf'), text) }, icon('download'), kind === 'ethernova' ? 'Download .txt' : 'Download .conf'))));
-  const add = h('button', { class: 'btn btn-primary', type: 'button' }, icon('plus'), 'Create client');
-  add.addEventListener('click', async () => {
-    add.disabled = true;
-    try {
-      const r = await call({ action: 'add', name: name.value.trim() });
-      toast('Client created', 'good');
-      showConfig(r.name, r.config);
-      const l = await call({ action: 'list' });
-      renderList(l.clients);
-      name.value = '';
-    } catch (e) { toast(e.message, 'bad'); }
-    add.disabled = false;
-  });
-  const listBox = h('div');
-  const renderList = (clients) => listBox.replaceChildren(clients.length ? h('div', { class: 'table-wrap' }, h('table', { style: 'min-width:0' },
-    h('thead', null, h('tr', null, h('th', { text: 'Client' }), h('th', { text: '' }))),
-    h('tbody', null, clients.map((n) => h('tr', null, h('td', { text: n }), h('td', { style: 'text-align:right;white-space:nowrap' },
-      h('button', { class: 'btn btn-sm', type: 'button', onclick: async () => { try { showConfig(n, (await call({ action: 'show', name: n })).config); } catch (e) { toast(e.message, 'bad'); } } }, 'Show'), ' ',
-      h('button', { class: 'btn btn-sm btn-danger', type: 'button', onclick: async () => {
-        if (!(await confirmBox('Delete client', `Remove ${n}? Its profile stops working.`, 'Delete', true))) return;
-        try { await call({ action: 'remove', name: n }); toast('Client removed', 'good'); result.replaceChildren(); renderList((await call({ action: 'list' })).clients); } catch (e) { toast(e.message, 'bad'); }
-      } }, 'Delete'))))))) : h('p', { class: 'hint', text: 'No clients yet.' }));
-  renderList(d.clients);
-  root.replaceChildren(
-    h('div', { class: 'card' }, h('div', { class: 'port-head' }, cardTitle(kind === 'ethernova' ? 'p_ethernova' : 'key', `${label} server`), stateBadge(d.active ? 'active' : 'off')),
-      copyRow('Server', d.host || '-'), copyRow(kind === 'ethernova' ? 'TCP port' : 'UDP port', String(d.port)),
-      h('p', { class: 'hint', text: kind === 'ethernova' ? 'Open this port in your VPS provider firewall too. Each user signs in with their own username and password.' : 'Open this UDP port in your VPS provider firewall too. Each client gets its own key and address.' })),
-    h('div', { class: 'card section-gap' }, cardTitle('users', 'Clients'), field(kind === 'ethernova' ? 'New user' : 'New client', name), add, h('div', { class: 'section-gap' }, listBox)),
-    result);
-}
-
-/* ------------------------------------------------------------------ UDP Custom */
-
-async function pageUdpc(root) {
-  const d = await api('/udpcustom');
-  if (!d.installed) {
-    root.replaceChildren(h('div', { class: 'card' }, cardTitle('activity', 'UDP Custom'),
-      h('p', { text: 'UDP Custom is not installed. Re-run the installer. Build log: /tmp/udpcustom-build.log' })));
-    return;
-  }
-  root.replaceChildren(h('div', { class: 'card' }, h('div', { class: 'port-head' }, cardTitle('activity', 'UDP Custom server'), stateBadge(d.active ? 'active' : 'off')),
-    copyRow('Server host', d.host), copyRow('Port range', d.range), copyRow('Server listens on UDP', d.listen), copyRow('Password', d.password), copyRow('Forwards to', d.target),
-    h('p', { class: 'hint', text: 'In the app choose UDP Custom, enter the host, the port range and this password, then sign in with an SSH account. Shell: udpcustom-info' })));
-}
-
 /* ------------------------------------------------------------------ ECLIPSE */
 
 async function pageEclipse(root) {
@@ -5686,369 +3832,46 @@ async function pageEclipse(root) {
       h('p', { text: 'ECLIPSE is not installed. The installer builds it with Rust (this project\'s own protocol, native/eclipse). Build log: /tmp/eclipse-build.log. Re-run the installer to retry.' })));
     return;
   }
-  const target = h('input', { class: 'input mono', placeholder: '127.0.0.1:22', spellcheck: 'false', autocapitalize: 'none' });
-  target.value = d.target || '';
-  const port = h('input', { class: 'input', type: 'number', min: '1', max: '65535', inputmode: 'numeric' });
-  port.value = d.port || '443';
-  const save = h('button', { class: 'btn btn-primary', type: 'button' }, icon('server'), 'Apply');
-  save.addEventListener('click', async () => {
-    save.disabled = true;
-    try { await api('/eclipse', { method: 'POST', body: { target: target.value.trim(), port: port.value } }); toast('ECLIPSE applied', 'good'); await pageEclipse(root); }
-    catch (e) { toast(e.message, 'bad'); save.disabled = false; }
-  });
-  const regen = h('button', { class: 'btn btn-danger', type: 'button' }, icon('refresh'), 'New passphrase');
-  regen.addEventListener('click', async () => {
-    if (!(await confirmBox('New passphrase', 'Clients using the old passphrase can no longer connect until they are updated.', 'Create', true))) return;
-    try { await api('/eclipse/regen-psk', { method: 'POST' }); toast('New passphrase created', 'good'); await pageEclipse(root); } catch (e) { toast(e.message, 'bad'); }
-  });
-  root.replaceChildren(
-    h('div', { class: 'card' }, h('div', { class: 'port-head' }, cardTitle('server', 'ECLIPSE server'), stateBadge(d.active ? 'active' : 'off')),
-      h('p', { class: 'hint', text: 'SSH or Xray carried inside a real TLS connection to a real certificate, with a short authenticated step inside that tunnel. Anyone without the passphrase is handed to an ordinary local web page instead of any sign a tunnel exists.' }),
-      copyRow('Server', `${d.host}:${d.port}`), copyRow('Camouflage domain (SNI)', d.sni), copyRow('Passphrase', d.psk),
-      d.self_signed ? copyRow('Certificate pin (self-signed)', d.fingerprint) : h('p', { class: 'hint', text: 'Using the real certificate for ' + d.sni + ' — no pin needed in the app.' }),
-      h('p', { class: 'hint', text: 'In the app choose ECLIPSE, enter the server, domain and passphrase above, then sign in with an SSH account (or point an Xray profile at it).' })),
-    h('div', { class: 'card section-gap' }, cardTitle('settings', 'Change port / forwarding target'),
+
+  const modeCard = (mode, title, hint) => {
+    const dm = d[mode];
+    const target = h('input', { class: 'input mono', placeholder: '127.0.0.1:22', spellcheck: 'false', autocapitalize: 'none' });
+    target.value = dm.target || '';
+    const port = h('input', { class: 'input', type: 'number', min: '1', max: '65535', inputmode: 'numeric', placeholder: 'Off' });
+    port.value = dm.port || '';
+    const save = h('button', { class: 'btn btn-primary', type: 'button' }, icon('server'), 'Apply');
+    save.addEventListener('click', async () => {
+      save.disabled = true;
+      try {
+        await api('/eclipse', { method: 'POST', body: { mode, target: target.value.trim(), port: port.value } });
+        toast(title + ' applied', 'good');
+        await pageEclipse(root);
+      } catch (e) { toast(e.message, 'bad'); save.disabled = false; }
+    });
+    return h('div', { class: 'card section-gap' }, h('div', { class: 'port-head' }, cardTitle('server', title), stateBadge(dm.active ? 'active' : 'off')),
+      h('p', { class: 'hint', text: hint }),
+      dm.port ? copyRow('Server', `${d.host}:${dm.port}`) : h('p', { class: 'hint', text: 'Not configured yet — set a port below.' }),
       h('div', { class: 'field' }, h('label', { text: 'Public port' }), port),
       h('div', { class: 'field' }, h('label', { text: 'Forwards to (host:port)' }), target),
-      h('p', { class: 'hint', text: 'Point this at an SSH port for SSH over ECLIPSE, or at a local Xray inbound\'s port to carry Xray/V2Ray over ECLIPSE instead.' }),
-      h('div', { class: 'btn-row' }, save, regen)));
-}
-
-/* ------------------------------------------------------------------ Slipstream */
-
-async function pageSlipstream(root) {
-  const d = await api('/slipstream');
-  if (!d.installed) {
-    root.replaceChildren(h('div', { class: 'card' }, cardTitle('p_quicstorm', 'QUICStorm Manager'),
-      h('p', { text: 'QUICStorm is not installed. The installer builds it with Rust (needs about 1 GB of free RAM). Build log: /tmp/slipstream-build.log. Re-run the installer to retry.' })));
-    return;
-  }
-  const domain = h('input', { class: 'input', placeholder: 'ns.coldplay.com (empty = off)', spellcheck: 'false', autocapitalize: 'none' });
-  domain.value = d.domain || '';
-  const pub = h('input', { class: 'input', type: 'number', min: '1', max: '65535', inputmode: 'numeric' });
-  pub.value = d.public_port || '53';
-  const save = h('button', { class: 'btn btn-primary', type: 'button' }, icon('server'), 'Apply');
-  save.addEventListener('click', async () => {
-    save.disabled = true;
-    try { await api('/slipstream', { method: 'POST', body: { domain: domain.value.trim(), public_port: pub.value } }); toast('QUICStorm applied', 'good'); await pageSlipstream(root); }
-    catch (e) { toast(e.message, 'bad'); save.disabled = false; }
-  });
-  const regen = h('button', { class: 'btn btn-danger', type: 'button' }, icon('refresh'), 'New certificate');
-  regen.addEventListener('click', async () => {
-    if (!(await confirmBox('New certificate', 'Clients that pin the old certificate must be updated, otherwise they cannot connect.', 'Create', true))) return;
-    try { await api('/slipstream/regen-cert', { method: 'POST' }); toast('New certificate created', 'good'); await pageSlipstream(root); } catch (e) { toast(e.message, 'bad'); }
-  });
-  root.replaceChildren(
-    d.enabled ? recordsCard('DNS records for ' + d.domain, { records: d.records, domain: d.domain, port: d.public_port })
-      : h('div', { class: 'callout info' }, 'Enter the nameserver (a name you control, for example ns.coldplay.com), apply, then create the DNS records shown here. Clients put this same nameserver in the app.'),
-    h('div', { class: 'card section-gap' }, h('div', { class: 'port-head' }, cardTitle('p_quicstorm', 'QUICStorm server (QUIC over DNS)'), stateBadge(d.active ? 'active' : (d.enabled ? 'off' : 'unset'))),
-      field('Nameserver (NS)', domain, 'For example ns.coldplay.com. Clients enter this same name in the app.'), field('Public UDP port', pub, 'Resolvers use 53. SlowDNS and QUICStorm cannot both own port 53 on one IP: give one of them another port and use direct mode in the app.'), save),
-    d.enabled ? h('div', { class: 'card section-gap' }, cardTitle('key', 'App settings (Settings > QUICStorm)'),
-      copyRow('Nameserver (NS)', d.domain), copyRow('DNS resolver', 'for example 8.8.8.8 (or ' + (d.ip || 'server IP') + ':' + d.public_port + ' with Direct to server)'),
-      copyRow('Certificate SHA-256', d.fingerprint || '-'), h('p', { class: 'hint', text: 'Server certificate (paste into the app to pin the server, optional):' }), textBox(d.cert, 8),
-      h('p', { class: 'hint', text: `The tunnel forwards to SSH on port ${d.ssh_port}: sign in with an SSH account.` }), h('div', { class: 'section-gap' }, regen)) : null);
-}
-
-/* ------------------------------------------------------------------ Xray inbounds */
-
-const XRAY_PROTOS = [['vless', 'VLESS'], ['vmess', 'VMess'], ['trojan', 'Trojan'], ['shadowsocks', 'Shadowsocks']];
-const XRAY_NETS = [['tcp', 'TCP'], ['ws', 'WebSocket'], ['grpc', 'gRPC'], ['xhttp', 'XHTTP']];
-
-function selectEl(opts, value) {
-  const s = h('select', { class: 'input' }, opts.map(([v, l]) => h('option', { value: v, text: l })));
-  s.value = value;
-  return s;
-}
-const randPort = () => 20000 + Math.floor(Math.random() * 40000);
-const numBadge = (cls, n, title) => h('span', { class: 'badge ' + cls, title, text: String(n) });
-const countBadges = (n) => h('span', { class: 'chips' },
-  numBadge('good', n.active, 'Active'), numBadge('off', n.disabled, 'Disabled'),
-  numBadge('bad', n.depleted, 'Expired or over the data limit'), numBadge('info', n.online, 'Online now'));
-
-function xrayInstallView(root, d) {
-  const log = h('pre', { class: 'mono hint', style: 'white-space:pre-wrap;max-height:260px;overflow:auto;margin:14px 0 0' });
-  const b = h('button', { class: 'btn btn-primary', type: 'button' }, icon('download'), 'Retry installation');
-  const paint = (x) => { log.textContent = (x.install_log || []).join('\n'); b.disabled = !!x.installing; };
-  const poll = () => {
-    const t = setInterval(async () => {
-      try {
-        const x = await api('/xray');
-        paint(x);
-        if (!x.installing) { clearInterval(t); if (x.installed) route(); }
-      } catch (e) { clearInterval(t); }
-    }, 2000);
-    state.timers.push(t);
+      save);
   };
-  b.addEventListener('click', async () => {
-    b.disabled = true;
-    try { await api('/xray/install', { method: 'POST' }); poll(); } catch (e) { toast(e.message, 'bad'); b.disabled = false; }
+
+  const regen = h('button', { class: 'btn btn-danger', type: 'button' }, icon('refresh'), 'New passphrase');
+  regen.addEventListener('click', async () => {
+    if (!(await confirmBox('New passphrase', 'Clients using the old passphrase (both TLS and plain mode) can no longer connect until they are updated.', 'Create', true))) return;
+    try { await api('/eclipse/regen-psk', { method: 'POST' }); toast('New passphrase created', 'good'); await pageEclipse(root); } catch (e) { toast(e.message, 'bad'); }
   });
-  paint(d);
-  if (d.installing) poll();
-  root.replaceChildren(h('div', { class: 'card' }, cardTitle('activity', 'Xray Manager'),
-    h('p', { text: 'Xray-core is not installed. The installer normally does this automatically, so the download probably failed during setup.' }),
-    h('div', { class: 'callout info', text: 'Check that the server has internet access, then try again here (or use menu option 13).' }),
-    h('div', { class: 'section-gap' }, b), log));
+
+  root.replaceChildren(
+    h('div', { class: 'card' }, cardTitle('server', 'ECLIPSE — shared identity'),
+      h('p', { class: 'hint', text: 'SSH or Xray carried inside this project\'s own protocol, with a short authenticated step up front. Anyone without the passphrase is handed to an ordinary local web page instead of any sign a tunnel exists. The passphrase and camouflage domain below are shared by both modes; only the port and forwarding target differ.' }),
+      copyRow('Camouflage domain (SNI, TLS mode only)', d.sni), copyRow('Passphrase', d.psk),
+      d.self_signed ? copyRow('Certificate pin (self-signed, TLS mode only)', d.fingerprint) : h('p', { class: 'hint', text: 'Using the real certificate for ' + d.sni + ' — no pin needed in the app.' }),
+      h('p', { class: 'hint', text: 'In the app choose ECLIPSE, enter the server, domain and passphrase above, then sign in with an SSH account (or point an Xray profile at it).' }), regen),
+    modeCard('tls', 'ECLIPSE (TLS)', 'Real TLS connection with the certificate/SNI above. Looks like an ordinary HTTPS site to a passive observer.'),
+    modeCard('plain', 'ECLIPSE (plain, no TLS)', 'No TLS, no SNI, no certificate at all — just the ECLIPSE handshake over plain TCP. Only appropriate when something upstream (e.g. a CDN) already terminates real TLS for the actual end client; never when this is the only hop.'));
 }
 
-async function pageXray(root) {
-  let d = await api('/xray');
-  if (!d.installed) { xrayInstallView(root, d); return; }
-  const expanded = new Set();
-  let query = '';
-  const strip = h('div', { class: 'stat-strip' });
-  const tbody = h('tbody');
-  const note = h('div', { class: 'callout hidden section-gap' });
-  const search = h('input', { class: 'input', placeholder: 'Search remark, port or client...', 'aria-label': 'Search inbounds' });
-  const act = (ic, label, fn, danger) => h('button', { class: 'btn btn-sm icon-btn' + (danger ? ' btn-danger' : ''), type: 'button', title: label, 'aria-label': label, onclick: fn }, icon(ic));
-
-  async function load() { d = await api('/xray'); render(); }
-  async function post(path, body, msg) {
-    try {
-      await api(path, { method: 'POST', body: body || {} });
-      if (msg) toast(msg, 'good');
-      await load();
-    } catch (e) { if (e.message !== 'Session ended') toast(e.message, 'bad'); }
-  }
-
-  function render() {
-    const s = d.summary;
-    const mini = (label, ...kids) => h('div', { class: 'mini' }, h('div', { class: 'lbl', text: label }), h('div', { class: 'val', style: 'font-size:18px' }, ...kids));
-    strip.replaceChildren(
-      mini('Total Sent / Received', `${fmtBytes(s.up)} / ${fmtBytes(s.down)}`),
-      mini('Total Usage', fmtBytes(s.up + s.down)),
-      mini('All Time Total Usage', fmtBytes(s.all)),
-      mini('Total Inbounds', String(s.inbounds)),
-      mini('Clients', countBadges(s.counts)));
-    note.textContent = 'Xray-core is not running although clients are active. Check: journalctl -u ws-xray -n 30';
-    note.classList.toggle('hidden', d.active || !s.counts.active);
-    const q = query.toLowerCase();
-    const list = d.inbounds.filter((ib) => !q || ib.remark.toLowerCase().includes(q) || String(ib.port).includes(q)
-      || ib.clients.some((c) => c.email.toLowerCase().includes(q)));
-    if (!list.length) {
-      tbody.replaceChildren(h('tr', null, h('td', { colspan: '9' }, h('div', { class: 'empty' }, icon('activity'),
-        h('div', { text: d.inbounds.length ? 'No inbounds match your search.' : 'No inbounds yet. Click "Add inbound" to create the first one.' })))));
-      return;
-    }
-    tbody.replaceChildren(...list.flatMap((ib) => inboundRows(ib)));
-  }
-
-  function inboundRows(ib) {
-    const open = expanded.has(ib.id);
-    const toggleBtn = h('button', { class: 'btn btn-sm icon-btn', type: 'button', 'aria-label': 'Show clients', onclick: () => { if (open) expanded.delete(ib.id); else expanded.add(ib.id); render(); } }, icon(open ? 'minus' : 'plus'));
-    const tags = [h('span', { class: 'tag p', text: ib.protocol }), ib.protocol === 'shadowsocks' ? null : h('span', { class: 'tag n', text: ib.network }),
-      ib.security === 'tls' ? h('span', { class: 'tag t', text: 'TLS' }) : null];
-    const row = h('tr', null,
-      h('td', null, h('div', { class: 'user-cell' }, toggleBtn, h('span', { text: String(ib.id) }))),
-      h('td', null, h('button', { class: 'switch' + (ib.enabled ? ' on' : ''), type: 'button', 'aria-label': 'Enable or disable inbound', onclick: () => post(`/xray/inbounds/${ib.id}/toggle`) })),
-      h('td', { text: ib.remark }),
-      h('td', { text: String(ib.port) }),
-      h('td', null, tags),
-      h('td', null, countBadges(ib.counts)),
-      h('td', null, h('span', { class: 'badge off' }, h('span', { class: 'up' }, '↑ ' + fmtBytes(ib.up)), ' ', h('span', { class: 'down' }, '↓ ' + fmtBytes(ib.down)))),
-      h('td', null, h('span', { class: 'badge off', text: fmtBytes(ib.all) })),
-      h('td', null, h('div', { class: 'actions' },
-        act('edit', 'Edit inbound', () => inboundModal(ib)),
-        act('plus', 'Add client', () => clientModal(ib, null)),
-        act('reset', 'Reset traffic', () => resetInbound(ib)),
-        act('trash', 'Delete inbound', () => deleteInbound(ib), true))));
-    const out = [row];
-    if (open) {
-      const clients = ib.clients.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'sub-table' },
-        h('thead', null, h('tr', null, ['Client', 'Status', 'Traffic', 'All time', 'Expires', ''].map((t) => h('th', { text: t })))),
-        h('tbody', null, ib.clients.map((c) => clientRow(ib, c))))) : h('div', { class: 'hint', text: 'This inbound has no clients. An inbound without clients is not started.' });
-      out.push(h('tr', { class: 'sub-row' }, h('td', { colspan: '9' }, clients)));
-    }
-    return out;
-  }
-
-  function clientRow(ib, c) {
-    const badge = c.state === 'disabled' ? h('span', { class: 'badge off', text: 'Disabled' })
-      : c.state === 'expired' ? h('span', { class: 'badge bad', text: 'Expired' })
-        : c.state === 'quota' ? h('span', { class: 'badge bad', text: 'Limit reached' })
-          : c.online ? h('span', { class: 'badge good' }, h('span', { class: 'dot good' }), 'Online')
-            : h('span', { class: 'badge info', text: 'Active' });
-    const exp = c.expires ? `${c.expires} (${c.days_left < 0 ? 'expired' : c.days_left + ' d'})` : 'Never';
-    const base = `/xray/inbounds/${ib.id}/clients/${encodeURIComponent(c.email)}`;
-    return h('tr', null,
-      h('td', { text: c.email }), h('td', null, badge),
-      h('td', null, h('span', { class: 'up' }, '↑ ' + fmtBytes(c.up)), ' ', h('span', { class: 'down' }, '↓ ' + fmtBytes(c.down)),
-        c.quota_bytes > 0 ? h('span', { class: 'muted', text: ` / ${fmtBytes(c.quota_bytes)}` }) : null),
-      h('td', { text: fmtBytes(c.all) }), h('td', { text: exp }),
-      h('td', null, h('div', { class: 'actions' },
-        act('copy', 'Copy connection link', () => copyText((c.links || [c.link]).join('\n'))),
-        h('button', { class: 'btn btn-sm', type: 'button', onclick: () => exportQr(c) }, 'QR Code'),
-        act('edit', 'Edit client', () => clientModal(ib, c)),
-        act(c.enabled ? 'pause' : 'play', c.enabled ? 'Disable client' : 'Enable client', () => post(`${base}/toggle`)),
-        act('reset', 'Reset traffic', () => post(`${base}/reset-usage`, {}, 'Traffic reset')),
-        act('trash', 'Delete client', async () => {
-          if (await confirmBox('Delete client', `Delete ${c.email}? Their connections are dropped.`, 'Delete', true)) post(`${base}/delete`, {}, `${c.email} deleted`);
-        }, true))));
-  }
-
-  async function exportQr(c) {
-    const status = h('p', { text: 'Generating QR code…' });
-    const content = h('div', null, status, h('p', { class: 'hint', text: 'Scan with your VPN app on another phone. This code contains private connection credentials.' + ((c.links || []).length > 1 ? ' The code holds the first external proxy; Copy all links has every one.' : '') }));
-    const modal = openModal('Export configuration — ' + c.email, content, [btn((c.links || []).length > 1 ? 'Copy all links' : 'Copy link', '', () => copyText((c.links || [c.link]).join('\n'))), closeBtn('Close')]);
-    try {
-      const result = await api('/xray/export-qr', { method: 'POST', body: { link: c.link } });
-      if (!modal.box.isConnected) return;
-      const src = 'data:image/png;base64,' + result.png;
-      status.replaceChildren(h('img', { src, alt: 'Connection configuration QR code', style: 'display:block;width:100%;max-width:420px;height:auto;margin:auto;background:white' }));
-      content.append(h('a', { class: 'btn', href: src, download: 'xray-config.png' }, 'Download QR image'));
-    } catch (e) { status.textContent = e.message; }
-  }
-
-  async function resetInbound(ib) {
-    if (await confirmBox('Reset traffic', `Set the traffic counters of ${ib.remark} and all its clients back to zero?`, 'Reset', false)) post(`/xray/inbounds/${ib.id}/reset-usage`, {}, 'Traffic reset');
-  }
-  async function deleteInbound(ib) {
-    if (await confirmBox('Delete inbound', `Delete ${ib.remark} (port ${ib.port}) with its ${ib.clients.length} client(s)? Their connections are dropped.`, 'Delete', true)) post(`/xray/inbounds/${ib.id}/delete`, {}, `${ib.remark} deleted`);
-  }
-
-  function idInput(value = '') {
-    const input = h('input', { class: 'input mono', autocomplete: 'off', value, placeholder: 'Blank = random UUID; e.g. coldplay' });
-    const row = h('div', { class: 'input-row' }, input, h('button', { class: 'btn', type: 'button', onclick: () => {
-      const a = crypto.getRandomValues(new Uint8Array(16)); a[6] = (a[6] & 15) | 64; a[8] = (a[8] & 63) | 128;
-      const x = Array.from(a, n => n.toString(16).padStart(2, '0')).join('');
-      input.value = [x.slice(0,8),x.slice(8,12),x.slice(12,16),x.slice(16,20),x.slice(20)].join('-');
-    } }, 'Generate UUID'));
-    return { input, row };
-  }
-
-  function inboundModal(ib, imported = null) {
-    const edit = !!ib;
-    const f = ib || imported || { remark: '', protocol: 'vless', port: randPort(), network: 'ws', security: 'none', host: '', path: '/', service: 'grpc', method: d.ss_methods[0] };
-    const err = h('div', { class: 'form-error' });
-    const remark = h('input', { class: 'input', autocomplete: 'off', placeholder: 'e.g. v2ray', value: f.remark });
-    const proto = selectEl(XRAY_PROTOS, f.protocol);
-    proto.disabled = edit;
-    const port = h('input', { class: 'input', type: 'number', min: '1', max: '65535', value: String(f.port) });
-    const net = selectEl(XRAY_NETS, f.network);
-    const sec = selectEl([['none', 'None'], ['tls', 'TLS']], f.security);
-    const host = h('input', { class: 'input', autocomplete: 'off', placeholder: 'optional', value: f.host });
-    const path = h('input', { class: 'input mono', value: f.path });
-    const service = h('input', { class: 'input mono', value: f.service });
-    const method = selectEl(d.ss_methods.map((m) => [m, m]), f.method);
-    const certFile = h('input', { class: 'input mono', value: f.cert_file || '', placeholder: '/etc/letsencrypt/live/example.com/fullchain.pem' });
-    const keyFile = h('input', { class: 'input mono', value: f.key_file || '', placeholder: '/etc/letsencrypt/live/example.com/privkey.pem' });
-    const sni = h('input', { class: 'input', value: f.sni || '', placeholder: 'example.com' });
-    const tlsFields = h('div', { class: 'card section-gap' }, field('TLS certificate file (public key)', certFile, 'Filled from the certificate installed with SSH. You can change it.'), field('TLS private key file (privkey.pem)', keyFile, 'Filled from the certificate installed with SSH. You can change it.'), field('TLS SNI', sni, 'Client server name; blank uses Host or panel address.'));
-    const ext = { on: !!f.external_proxy_on, rows: (f.external_proxy || []).map((r) => ({ dest: r.dest, port: r.port, tls: r.tls, remark: r.remark || '' })) };
-    const extList = h('div', { class: 'ext-list' });
-    const extSwitch = h('button', { class: 'switch' + (ext.on ? ' on' : ''), type: 'button', 'aria-label': 'External proxy' });
-    const extAdd = h('button', { class: 'btn btn-sm icon-btn', type: 'button', 'aria-label': 'Add external proxy' }, icon('plus'));
-    const newExt = () => ({ dest: '', port: Number(port.value) || 443, tls: 'same', remark: '' });
-    const drawExt = () => {
-      extSwitch.classList.toggle('on', ext.on);
-      extList.classList.toggle('hidden', !ext.on);
-      extList.replaceChildren(...ext.rows.map((r, i) => {
-        const dest = h('input', { class: 'input', placeholder: 'Address or IP', value: r.dest, 'aria-label': 'External proxy address' });
-        const eport = h('input', { class: 'input', type: 'number', min: '1', max: '65535', value: String(r.port), style: 'max-width:96px', 'aria-label': 'External proxy port' });
-        const etls = selectEl([['same', 'Same'], ['tls', 'TLS'], ['none', 'None']], r.tls);
-        etls.style.maxWidth = '96px';
-        const remarkIn = h('input', { class: 'input', placeholder: 'Remark', value: r.remark, style: 'max-width:140px', 'aria-label': 'External proxy remark' });
-        dest.addEventListener('input', () => { r.dest = dest.value.trim(); });
-        eport.addEventListener('input', () => { r.port = Number(eport.value); });
-        etls.addEventListener('change', () => { r.tls = etls.value; });
-        remarkIn.addEventListener('input', () => { r.remark = remarkIn.value.trim(); });
-        const del = h('button', { class: 'btn btn-sm icon-btn', type: 'button', 'aria-label': 'Remove external proxy' }, icon('trash'));
-        del.addEventListener('click', () => { ext.rows.splice(i, 1); if (!ext.rows.length) ext.on = false; drawExt(); });
-        return h('div', { class: 'input-row', style: 'flex-wrap:wrap;margin-bottom:8px' }, dest, eport, etls, remarkIn, del);
-      }));
-    };
-    extSwitch.addEventListener('click', () => { ext.on = !ext.on; if (ext.on && !ext.rows.length) ext.rows.push(newExt()); drawExt(); });
-    extAdd.addEventListener('click', () => { ext.on = true; ext.rows.push(newExt()); drawExt(); });
-    drawExt();
-    const extField = field('External proxy', h('div', null, h('div', { class: 'input-row', style: 'align-items:center;margin-bottom:8px' }, extSwitch, extAdd), extList),
-      'Client links use these addresses and ports instead of this server\'s (for example a CDN or a fronting IP). TLS: Same keeps the inbound setting.');
-    const sshOnly = { on: !!f.ssh_only };
-    const sshOnlySwitch = h('button', { class: 'switch' + (sshOnly.on ? ' on' : ''), type: 'button', 'aria-label': 'SSH only' });
-    sshOnlySwitch.addEventListener('click', () => { sshOnly.on = !sshOnly.on; sshOnlySwitch.classList.toggle('on', sshOnly.on); });
-    const sshOnlyField = field('SSH only (SSH over XHTTP)', sshOnlySwitch,
-      'Clients of this inbound can only reach the SSH port of this server (127.0.0.1:' + (d.ssh_port || 22) + '). Use it for the app\'s SSH over XHTTP mode.');
-    const custom = idInput(f.client_id || '');
-    const customField = field('Initial client UUID / custom ID', custom.row, 'VLESS only. Blank generates a random UUID.');
-    const fPath = field('Path', path), fSvc = field('gRPC service name', service), fMethod = field('Cipher', method);
-    const sync = () => {
-      const ss = proto.value === 'shadowsocks';
-      if (ss) { net.value = 'tcp'; sec.value = 'none'; }
-      net.disabled = ss; sec.disabled = ss;
-      tlsFields.classList.toggle('hidden', sec.value !== 'tls');
-      if (sec.value === 'tls' && d.tls_defaults) {
-        if (!certFile.value.trim()) certFile.value = d.tls_defaults.cert;
-        if (!keyFile.value.trim()) keyFile.value = d.tls_defaults.key;
-      }
-      customField.classList.toggle('hidden', edit || proto.value !== 'vless');
-      fPath.classList.toggle('hidden', !(net.value === 'ws' || net.value === 'xhttp'));
-      fSvc.classList.toggle('hidden', net.value !== 'grpc');
-      fMethod.classList.toggle('hidden', !ss);
-    };
-    [proto, net, sec].forEach((el) => el.addEventListener('change', sync));
-    sync();
-    const body = h('div', null,
-      field('Remark', remark),
-      h('div', { class: 'grid-2' }, field('Protocol', proto, edit ? 'The protocol cannot change after creation.' : ''),
-        field('Port', h('div', { class: 'input-row' }, port, h('button', { class: 'btn', type: 'button', onclick: () => { port.value = String(randPort()); } }, 'Random')))),
-      h('div', { class: 'grid-2' }, field('Transport', net), field('Security', sec)),
-      imported ? h('p',{class:'hint',text:'Original remote address: '+imported.source+' (local inbound uses this VPS address)'}) : null, customField, fMethod, field('Transport Host', host, 'Optional transport host; also used as fallback SNI.'), fPath, fSvc, tlsFields, extField, sshOnlyField, err);
-    openModal(edit ? `Edit ${f.remark}` : 'Add inbound', body, [closeBtn('Cancel'), btn(edit ? 'Save changes' : 'Create inbound', 'btn-primary', async (close, b) => {
-      err.textContent = '';
-      b.disabled = true;
-      try {
-        const payload = { remark: remark.value, protocol: proto.value, port: Number(port.value), network: net.value, security: sec.value, host: host.value, path: path.value, service: service.value, method: method.value, cert_file: certFile.value, key_file: keyFile.value, sni: sni.value, external_proxy_on: ext.on, external_proxy: ext.rows, ssh_only: sshOnly.on, client_id: !edit && proto.value === "vless" ? custom.input.value : "" };
-        await api(edit ? `/xray/inbounds/${ib.id}/update` : '/xray/inbounds', { method: 'POST', body: payload });
-        close();
-        toast(edit ? 'Inbound updated' : 'Inbound created', 'good');
-        await load();
-      } catch (e) { err.textContent = e.message; b.disabled = false; }
-    }, edit ? null : 'plus')]);
-  }
-
-  function clientModal(ib, c) {
-    const edit = !!c;
-    const err = h('div', { class: 'form-error' });
-    const email = h('input', { class: 'input', autocomplete: 'off', placeholder: 'Leave empty for a random name', value: c ? c.email : '' });
-    email.disabled = edit;
-    const quota = h('input', { class: 'input', type: 'number', min: '0', step: 'any', value: String(c ? c.quota_gb : 0) });
-    const quick = [50, 100, 200, 500].map((g) => h('button', { class: 'btn btn-sm', type: 'button', onclick: () => { quota.value = String(g); } }, `${g} GB`));
-    quick.push(h('button', { class: 'btn btn-sm', type: 'button', onclick: () => { quota.value = '0'; } }, 'Unlimited'));
-    const days = h('input', { class: 'input', type: 'number', min: '0', max: '3650', value: '30' });
-    const exp = h('input', { class: 'input', type: 'date', value: c ? c.expires : '' });
-    const regen = h('input', { type: 'checkbox' });
-    const custom = idInput();
-    const body = h('div', null,
-      field('Client name', email, edit ? 'The name cannot change (traffic is counted by name).' : ''),
-      !edit && ib.protocol === 'vless' ? field('UUID / custom ID', custom.row, 'Blank generates a random UUID; custom IDs up to 30 UTF-8 bytes.') : null,
-      field('Data limit (GB)', h('div', null, quota, h('div', { class: 'quick' }, quick)), '0 = unlimited. The client is blocked when upload + download reaches it.'),
-      edit ? field('Expiry date', exp, 'Empty = never expires.') : field('Valid for (days)', days, '0 = never expires.'),
-      edit ? h('label', { class: 'hint', style: 'display:flex;gap:8px;align-items:center;margin-bottom:14px' }, regen, 'Generate a new ID / password (the old link stops working)') : null, err);
-    openModal(edit ? `Edit ${c.email}` : `Add client to ${ib.remark}`, body, [closeBtn('Cancel'), btn(edit ? 'Save changes' : 'Add client', 'btn-primary', async (close, b) => {
-      err.textContent = '';
-      b.disabled = true;
-      try {
-        if (edit) await api(`/xray/inbounds/${ib.id}/clients/${encodeURIComponent(c.email)}/update`, { method: 'POST', body: { quota_gb: Number(quota.value), expires: exp.value, regen: regen.checked } });
-        else await api(`/xray/inbounds/${ib.id}/clients`, { method: 'POST', body: { email: email.value.trim(), quota_gb: Number(quota.value), days: Number(days.value), client_id: ib.protocol === "vless" ? custom.input.value : "" } });
-        close();
-        toast(edit ? 'Client updated' : 'Client added', 'good');
-        expanded.add(ib.id);
-        await load();
-      } catch (e) { err.textContent = e.message; b.disabled = false; }
-    })]);
-  }
-
-  search.addEventListener('input', () => { query = search.value; render(); });
-  root.replaceChildren(strip, note,
-    h('div', { class: 'toolbar section-gap' },
-      h('button', { class: 'btn btn-primary', type: 'button', onclick: () => inboundModal(null) }, icon('plus'), 'Add inbound'),
-      h('div', { class: 'search' }, icon('search'), search), h('div', { class: 'grow' }),
-      h('span', { class: 'pill' }, 'Xray ', h('b', { text: d.active ? 'running' : 'stopped' })),
-      h('button', { class: 'btn', type: 'button', onclick: () => load().then(() => toast('Refreshed')).catch((e) => toast(e.message, 'bad')) }, icon('refresh'), 'Refresh')),
-    h('div', { class: 'table-wrap' }, h('table', null,
-      h('thead', null, h('tr', null, ['ID', 'Enabled', 'Remark', 'Port', 'Protocol', 'Clients', 'Traffic', 'All-time traffic', ''].map((t) => h('th', { text: t })))), tbody)));
-  render();
-  state.timers.push(setInterval(() => load().catch(() => {}), 4000));
-}
 
 /* ------------------------------------------------------------------ SSH manager (ports and accounts on one screen) */
 
@@ -6122,183 +3945,6 @@ async function pagePorts(root) {
     h('div', { class: 'section-gap' }, save),
     h('div', { class: 'card section-gap' }, cardTitle('server', 'Fixed ports'), fixed.root,
       h('p', { class: 'hint', text: 'Applying restarts the changed services, so connected users reconnect. If WebSocket is off but WebSocket (TLS) is on, the proxy listens on the internal link only.' })));
-}
-
-/* ------------------------------------------------------------------ OpenVPN */
-
-async function pageOvpn(root) {
-  const d = await api('/ovpn');
-  if (!d.installed || !d.plugin) {
-    root.replaceChildren(h('div', { class: 'card' }, cardTitle('server', 'OpenVPN Manager'),
-      h('p', { text: d.installed ? 'The OpenVPN PAM plugin is missing. Run: apt install openvpn, then re-run the installer.' : 'OpenVPN is not installed. Re-run the installer to set it up.' })));
-    return;
-  }
-  const inputs = {};
-  const QUICK = { udp: [1194, 53, 443], tcp: [1194, 8443], relay: [80, 8080, 2052], tls: [443, 8443, 2053] };
-  const status = (on) => h('span', { class: 'badge ' + (on ? 'good' : 'off') }, h('span', { class: 'dot ' + (on ? 'good' : '') }), on ? 'Running' : 'Off');
-  const portCard = (k) => {
-    const input = h('input', { class: 'input port-big', type: 'number', min: '1', max: '65535', placeholder: 'Off', inputmode: 'numeric', 'aria-label': d.labels[k] + ' port' });
-    input.value = d.ports[k] || '';
-    input.disabled = k === 'tls' && !d.has_cert;
-    inputs[k] = input;
-    const quick = QUICK[k].map((p) => h('button', { class: 'btn btn-sm', type: 'button', onclick: () => { input.value = String(p); } }, String(p)));
-    quick.push(h('button', { class: 'btn btn-sm', type: 'button', onclick: () => { input.value = ''; } }, 'Off'));
-    return h('div', { class: 'card port-card' + (d.active[k] ? ' on' : '') },
-      h('div', { class: 'port-head' }, h('h3', { text: d.labels[k] }), status(d.active[k])),
-      h('div', { class: 'port-cap', text: k === 'udp' ? 'UDP port' : 'TCP port' }), input, h('div', { class: 'quick' }, quick));
-  };
-  const save = h('button', { class: 'btn btn-primary', type: 'button' }, icon('server'), 'Apply ports');
-  save.addEventListener('click', async () => {
-    save.disabled = true;
-    try {
-      const body = {};
-      Object.keys(inputs).forEach((k) => { body[k] = inputs[k].value.trim(); });
-      await api('/ovpn/ports', { method: 'POST', body });
-      toast('OpenVPN ports applied', 'good');
-      await pageOvpn(root);
-    } catch (e) { toast(e.message, 'bad'); save.disabled = false; }
-  });
-
-  const download = async (m) => {
-    try {
-      const r = await api('/ovpn/profile', { method: 'POST', body: { method: m.id } });
-      const a = h('a', { href: URL.createObjectURL(new Blob([r.text], { type: 'application/x-openvpn-profile' })), download: r.filename });
-      document.body.append(a); a.click(); a.remove();
-    } catch (e) { toast(e.message, 'bad'); }
-  };
-  const details = (m) => {
-    const rows = [copyRow('Server', d.host), copyRow('Port', m.port || 'off')];
-    if (m.payload) rows.push(copyRow('Payload', m.payload));
-    (m.sni || []).forEach((s) => rows.push(copyRow('SNI', s)));
-    openModal(m.title, h('div', null, h('p', { class: 'hint', text: m.desc }), rows,
-      h('p', { class: 'hint', text: 'Login: the same username and password as the SSH account.' })), [closeBtn()]);
-  };
-  const mrows = d.methods.map((m) => h('tr', null,
-    h('td', { text: m.title }), h('td', { text: m.port || '-' }),
-    h('td', null, status(m.on)),
-    h('td', null, h('div', { class: 'row-actions' },
-      h('button', { class: 'btn btn-sm', type: 'button', disabled: !m.port, onclick: () => details(m) }, icon('info'), 'Details'),
-      h('button', { class: 'btn btn-sm', type: 'button', disabled: !m.port, onclick: () => download(m) }, icon('download'), '.ovpn')))));
-
-  const sniName = h('input', { class: 'input', placeholder: 'cdn.example.com', spellcheck: 'false', autocapitalize: 'none' });
-  const sniCert = h('textarea', { class: 'input', rows: '4', placeholder: 'Optional: certificate chain (PEM). Leave empty for a self-signed one.' });
-  const sniKey = h('textarea', { class: 'input', rows: '4', placeholder: 'Optional: private key (PEM)' });
-  const addSni = h('button', { class: 'btn btn-primary', type: 'button' }, icon('plus'), 'Add server name');
-  addSni.addEventListener('click', async () => {
-    addSni.disabled = true;
-    try {
-      await api('/ovpn/sni', { method: 'POST', body: { name: sniName.value.trim(), cert: sniCert.value, key: sniKey.value } });
-      toast('Server name added', 'good');
-      await pageOvpn(root);
-    } catch (e) { toast(e.message, 'bad'); addSni.disabled = false; }
-  });
-  const sniList = d.sni.length ? d.sni.map((s) => h('div', { class: 'kv-row' }, h('span', { text: s.name + ' (' + s.source + ')' }),
-    h('button', { class: 'btn btn-sm btn-danger', type: 'button', onclick: async () => {
-      if (!(await confirmBox('Remove server name', `Stop answering TLS for ${s.name}?`, 'Remove', true))) return;
-      try { await api('/ovpn/sni/delete', { method: 'POST', body: { name: s.name } }); await pageOvpn(root); } catch (e) { toast(e.message, 'bad'); }
-    } }, icon('trash')))) : [h('p', { class: 'hint', text: 'No custom server names yet. The TLS port uses the default certificate.' })];
-
-  const srows = d.sessions.length ? d.sessions.map((s) => h('tr', null, h('td', { text: s.user }), h('td', { text: s.proto.toUpperCase() }),
-    h('td', { text: s.ip }), h('td', { text: '↑ ' + fmtBytes(s.rx) + '  ↓ ' + fmtBytes(s.tx) }))) :
-    [h('tr', null, h('td', { colspan: '4', text: 'Nobody is connected.' }))];
-
-  root.replaceChildren(
-    h('div', { class: 'callout info', text: 'OpenVPN uses the same accounts as SSH (username and password, expiry, data limit, pause and connection limit apply). Pick a port per transport; leave empty to turn it off. One relay port and one TLS port serve several methods at once.' }),
-    h('div', { class: 'port-grid section-gap' }, ['udp', 'tcp', 'relay', 'tls'].map(portCard)),
-    h('div', { class: 'section-gap' }, save),
-    h('div', { class: 'card section-gap' }, cardTitle('activity', 'Connection methods'),
-      h('div', { class: 'table-wrap' }, h('table', { class: 'sub-table' },
-        h('thead', null, h('tr', null, ['Method', 'Port', 'Status', ''].map((t) => h('th', { text: t })))), h('tbody', null, mrows)))),
-    h('div', { class: 'card section-gap' }, cardTitle('key', 'Custom SNI certificates'), sniList,
-      field('Server name', sniName), field('Certificate', sniCert), field('Private key', sniKey), addSni),
-    h('div', { class: 'card section-gap' }, cardTitle('users', 'Connected now'),
-      h('div', { class: 'table-wrap' }, h('table', { class: 'sub-table' },
-        h('thead', null, h('tr', null, ['User', 'Type', 'Address', 'Traffic'].map((t) => h('th', { text: t })))), h('tbody', null, srows)))));
-  state.timers.push(setInterval(async () => {
-    if (state.page !== 'openvpn' || document.querySelector('.overlay')) return;
-    try { const n = await api('/ovpn'); const tb = root.querySelectorAll('tbody')[1]; if (tb) { tb.replaceChildren(...(n.sessions.length ? n.sessions.map((s) => h('tr', null, h('td', { text: s.user }), h('td', { text: s.proto.toUpperCase() }), h('td', { text: s.ip }), h('td', { text: '↑ ' + fmtBytes(s.rx) + '  ↓ ' + fmtBytes(s.tx) }))) : [h('tr', null, h('td', { colspan: '4', text: 'Nobody is connected.' }))])); } } catch (e) { /* ignore */ }
-  }, 5000));
-}
-
-/* ------------------------------------------------------------------ SlowDNS */
-
-async function pageSlowdns(root) {
-  const d = await api('/slowdns');
-  if (!d.installed) {
-    root.replaceChildren(h('div', { class: 'card' }, cardTitle('activity', 'SlowDNS Manager'),
-      h('p', { text: 'SlowDNS (dnstt) is not installed. The installer needs Go to build it: apt install golang-go git, then re-run the installer. Build log: /tmp/dnstt-build.log' })));
-    return;
-  }
-  const domain = h('input', { class: 'input', placeholder: 'ns.coldplay.com (empty = off)', spellcheck: 'false', autocapitalize: 'none' });
-  domain.value = d.domain || '';
-  const engine = selectEl([['ssh', 'SSH (port ' + d.ssh_port + ')'], ['xray', 'Xray (V2Ray) inbound']], d.engine);
-  const xr = selectEl(d.inbounds.length ? d.inbounds.map((i) => [String(i.port), `${i.remark || i.protocol} · ${i.protocol}/${i.network} · ${i.port}`]) : [['', 'No Xray inbounds yet']], d.xray_port || (d.inbounds[0] ? String(d.inbounds[0].port) : ''));
-  const pub = h('input', { class: 'input', type: 'number', min: '1', max: '65535', inputmode: 'numeric' });
-  pub.value = d.public_port || '53';
-  const mtu = h('input', { class: 'input', type: 'number', min: '512', max: '1400', inputmode: 'numeric' });
-  mtu.value = d.mtu || '1232';
-  const sync = () => { xr.parentNode.style.display = engine.value === 'xray' ? '' : 'none'; };
-  const save = h('button', { class: 'btn btn-primary', type: 'button' }, icon('server'), 'Apply');
-  save.addEventListener('click', async () => {
-    save.disabled = true;
-    try {
-      await api('/slowdns', { method: 'POST', body: { domain: domain.value.trim(), engine: engine.value, xray_port: xr.value, public_port: pub.value, mtu: mtu.value } });
-      toast('SlowDNS applied', 'good');
-      await pageSlowdns(root);
-    } catch (e) { toast(e.message, 'bad'); save.disabled = false; }
-  });
-  const regen = h('button', { class: 'btn btn-danger', type: 'button' }, icon('refresh'), 'New key pair');
-  regen.addEventListener('click', async () => {
-    if (!(await confirmBox('New key pair', 'All clients must update the server public key, otherwise they cannot connect any more.', 'Create', true))) return;
-    try { await api('/slowdns/regen-key', { method: 'POST' }); toast('New key created', 'good'); await pageSlowdns(root); } catch (e) { toast(e.message, 'bad'); }
-  });
-  const status = h('span', { class: 'badge ' + (d.active ? 'good' : 'off') }, h('span', { class: 'dot ' + (d.active ? 'good' : '') }), d.active ? 'Running' : 'Off');
-  const engRow = d.engine === 'ssh' ? [copyRow('SSH host', d.host), copyRow('SSH port', String(d.ssh_port)), h('p', { class: 'hint', text: 'Username and password: the SSH account (as for the other SSH methods).' })]
-    : [h('p', { class: 'hint', text: `The tunnel leads to the Xray inbound on port ${d.xray_port}. Use that inbound's client settings in the app's Xray engine.` })];
-  root.replaceChildren(
-    h('div', { class: 'callout info' }, 'DNS records at your DNS provider: 1) an A record, for example vps.coldplay.com → ' + (d.ip || 'server IP') + '. 2) an NS record for your nameserver (for example ns.coldplay.com) pointing to vps.coldplay.com. Resolvers then send the queries for the nameserver name to this server. Clients enter the same nameserver in the app.'),
-    h('div', { class: 'card section-gap' }, h('div', { class: 'port-head' }, cardTitle('activity', 'SlowDNS server (dnstt)'), status),
-      field('Nameserver (NS)', domain, 'For example ns.coldplay.com. Clients enter this same name in the app.'), field('Tunnel engine', engine), h('div', null, field('Xray inbound', xr)),
-      field('Public UDP port', pub, 'Queries arriving on this port are handed to the tunnel. 53 is what resolvers use.'),
-      field('MTU', mtu, 'Maximum size of server replies. 1232 works almost everywhere.'), save),
-    d.enabled ? h('div', { class: 'card section-gap' }, cardTitle('key', 'App settings'),
-      copyRow('Nameserver (NS)', d.domain), copyRow('Server public key', d.pubkey || 'missing'), engRow,
-      h('p', { class: 'hint', text: 'Resolver type is chosen in the app and works with every kind: DoH (for example https://dns.google/dns-query), DoT (dns.google) or UDP (for example 8.8.8.8). The server needs no change for it.' }), regen) : null);
-  engine.addEventListener('change', sync);
-  sync();
-}
-
-/* ------------------------------------------------------------------ users */
-
-async function getInfo() {
-  if (!INFO) INFO = await api('/info');
-  return INFO;
-}
-
-function connectionRows(info, user, password) {
-  const host = info.host || '';
-  return [
-    ['Host', host],
-    info.ws_port ? ['WS port', String(info.ws_port)] : null,
-    info.wss_port ? ['WSS (TLS) port', String(info.wss_port)] : null,
-    info.udpgw ? ['UDPGW', `127.0.0.1:${info.udpgw}`] : null,
-    ['Username', user.username], ['Password', password],
-    ['Expires', user.expires], ['Max connections', String(user.max_connections)],
-    ['Speed limit', user.speed_mbps > 0 ? `${user.speed_mbps} Mbps` : 'Unlimited'],
-    ['Data limit', user.quota_gb > 0 ? `${user.quota_gb} GB` : 'Unlimited'],
-  ].filter(Boolean);
-}
-
-function showConnection(info, user, password, heading) {
-  const rows = connectionRows(info, user, password || '(hidden - set a new one with Edit)');
-  const payload = `GET / HTTP/1.1[crlf]Host: ${info.host}[crlf]Upgrade: websocket[crlf][crlf]`;
-  const text = rows.map(([k, v]) => `${k}: ${v}`).join('\n') + `\nPayload: ${payload}`;
-  openModal(heading, h('div', null,
-    h('div', { class: 'copy-list' }, rows.map(([k, v]) => (k === 'Password' && !password ? h('div', { class: 'row' }, h('span', { text: k }), h('span', { class: 'muted', text: v })) : copyRow(k, v)))),
-    h('div', { class: 'field section-gap' }, h('label', { text: 'Payload' }),
-      h('div', { class: 'copy-box' }, h('code', { class: 'mono', text: payload }),
-        h('button', { class: 'btn btn-sm icon-btn', type: 'button', 'aria-label': 'Copy payload', onclick: () => copyText(payload) }, icon('copy'))))),
-  [btn('Copy all', '', () => copyText(text), 'copy'), closeBtn('Done')]);
 }
 
 async function pageUsers(root) {
@@ -6584,7 +4230,7 @@ async function pageBackup(root) {
 
   root.replaceChildren(h('div', { class: 'cards c2' },
     h('div', { class: 'card' }, cardTitle('download', 'Download backup'),
-      h('p', { class: 'muted', style: 'margin-top:0', text: 'Saves every user (password, expiry, limits, usage) and the setup of every protocol (Xray inbounds, OpenVPN, SlowDNS, QUICStorm, EtherNova, UDP Custom, WireGuard and AmneziaWG with their keys, certificates and client profiles) in one file. Use it to move to a new server or as a safety copy.' }),
+      h('p', { class: 'muted', style: 'margin-top:0', text: 'Saves every user (password, expiry, limits, usage) and the ECLIPSE setup (passphrase, certificate, both modes\' ports and targets) in one file. Use it to move to a new server or as a safety copy.' }),
       h('div', { class: 'callout' }, 'The file contains password hashes and private keys. Keep it private.'),
       h('div', { class: 'section-gap' }, dl)),
     h('div', { class: 'card' }, cardTitle('upload', 'Restore backup'),
@@ -6705,7 +4351,7 @@ else
 fi
 
 # ---------- menu ----------
-echo -e "${YELLOW}[10/20] Installing menu...${NC}"
+echo -e "${YELLOW}[10/10] Installing menu...${NC}"
 cat_uninstaller > /usr/local/bin/ws-uninstall
 chmod 700 /usr/local/bin/ws-uninstall
 
@@ -7125,28 +4771,6 @@ backup_menu() {
     pause
 }
 
-install_xray() {
-    header
-    echo -e " ${YELLOW}--- Xray-core (inbound manager) ---${NC}"
-    echo
-    if [[ -x /usr/local/bin/xray ]]; then
-        echo -e " Xray-core is already installed: ${WHITE}$(/usr/local/bin/xray version 2>/dev/null | head -n1)${NC}"
-        echo -e " Manage inbounds in the web panel: ${WHITE}Xray Manager${NC}."
-        pause; return
-    fi
-    echo " This downloads Xray-core with the official installer."
-    echo " Inbounds and clients are then managed in the web panel (Xray Manager)."
-    echo
-    read -r -p " Install Xray-core now? [y/N]: " c
-    if [[ ! $c =~ ^[Yy]$ ]]; then
-        echo " Cancelled."
-        pause; return
-    fi
-    echo
-    python3 /usr/local/bin/ssh-manager-panel.py install-xray
-    pause
-}
-
 set_banner() {
     header
     echo -e " ${YELLOW}--- Login banner ---${NC}"
@@ -7208,8 +4832,8 @@ service_status() {
     echo -e " ${YELLOW}--- Services ---${NC}"
     echo
     local s
-    local svcs=(ws-proxy ws-tls ssh udpgw ws-connlimit ws-panel ws-xray)
-    for s in ws-ovpn-udp ws-ovpn-tcp ws-slowdns ws-udpcustom ws-awg ws-wg ws-slipstream ws-ethernova ws-eclipse ws-eclipse-decoy; do
+    local svcs=(ws-proxy ws-tls ssh udpgw ws-connlimit ws-panel)
+    for s in ws-eclipse-tls ws-eclipse-plain ws-eclipse-decoy; do
         [[ -f /etc/systemd/system/$s.service ]] && svcs+=("$s")
     done
     for s in "${svcs[@]}"; do
@@ -7261,11 +4885,10 @@ while true; do
     echo -e " ${GREEN}10)${NC} Change speed limit"
     echo -e " ${GREEN}11)${NC} Torrent blocking on/off"
     echo -e " ${GREEN}12)${NC} Web panel (URL / password)"
-    echo -e " ${GREEN}13)${NC} Install Xray-core (inbound manager)"
-    echo -e " ${GREEN}14)${NC} Protocols: ports and DNS (NS) records"
-    echo -e " ${GREEN}15)${NC} Backup / restore (all users and protocols)"
-    echo -e " ${GREEN}17)${NC} Auto reboot every 48 hours on/off"
-    echo -e " ${RED}16)${NC} Uninstall VPN Manager (all protocols)"
+    echo -e " ${GREEN}13)${NC} Protocols: ports and DNS (NS) records"
+    echo -e " ${GREEN}14)${NC} Backup / restore (all users and protocols)"
+    echo -e " ${GREEN}15)${NC} Auto reboot every 48 hours on/off"
+    echo -e " ${RED}16)${NC} Uninstall (SSH + ECLIPSE)"
     echo -e "  ${RED}0)${NC} Exit"
     echo
     read -r -p " Select option: " opt
@@ -7282,11 +4905,10 @@ while true; do
         10) change_speed ;;
         11) torrent_toggle ;;
         12) panel_menu ;;
-        13) install_xray ;;
-        14) protocols_report ;;
-        15) backup_menu ;;
+        13) protocols_report ;;
+        14) backup_menu ;;
+        15) autoreboot_toggle ;;
         16) /usr/local/bin/ws-uninstall; exit $? ;;
-        17) autoreboot_toggle ;;
         0) clear; exit 0 ;;
         *) echo -e " ${RED}Invalid option.${NC}"; sleep 1 ;;
     esac
@@ -7294,393 +4916,8 @@ done
 MENU_EOF
 chmod +x /usr/local/bin/wsmenu
 
-# ---------- OpenVPN ----------
-echo -e "${YELLOW}[11/20] Installing OpenVPN...${NC}"
-OVPN_OK=0
-if apt-get install -y openvpn openssl iptables >/dev/null 2>&1 && command -v openvpn >/dev/null 2>&1 \
-   && [[ -f /usr/local/bin/ssh-manager-panel.py ]]; then
-    systemctl disable --now openvpn openvpn@server openvpn-server@server >/dev/null 2>&1   # the distribution's own units are not used
-    # PAM service: only panel-managed accounts (uid >= 1000, shell /bin/false) may log in. Locked / expired accounts are refused by pam_unix.
-    cat > /etc/pam.d/ws-ovpn << 'EOF'
-auth     requisite  pam_succeed_if.so uid >= 1000 quiet
-auth     requisite  pam_succeed_if.so shell = /bin/false quiet
-@include common-auth
-account  requisite  pam_succeed_if.so uid >= 1000 quiet
-@include common-account
-EOF
-    cat > /usr/local/bin/ovpn-relay.py << 'OVPN_RELAY_EOF'
-#!/usr/bin/env python3
-# OpenVPN transport relay - Script by Coldplay
-#
-# One TCP listener that understands every plain-TCP way of reaching OpenVPN:
-#   raw OpenVPN-TCP (also what stunnel hands over after removing TLS),
-#   HTTP payload (any request, answered once, extra requests/junk dropped),
-#   HTTP proxy (CONNECT host:port -> 200, target is ignored, never an open proxy),
-#   WebSocket: fake upgrade (101 then raw stream) and real RFC 6455 binary frames.
-# Everything is relayed to the local OpenVPN TCP server.
 
-import asyncio, base64, hashlib, os, re, struct
-
-HOST = os.environ.get("OVPN_RELAY_BIND", "127.0.0.1")
-PUBLIC_PORT = int(os.environ.get("OVPN_RELAY_PORT", "0") or 0)      # 0 = off
-INTERNAL_PORT = int(os.environ.get("OVPN_RELAY_INTERNAL", "10194"))  # used by the TLS front
-TARGET = ("127.0.0.1", int(os.environ.get("OVPN_TCP_PORT", "1194")))
-
-BUF = 65536
-HDR_TIMEOUT = 10
-SYNC_TIMEOUT = 30
-MAX_HEADER = 262144
-MAX_JUNK = 1 << 20
-HDR_END = re.compile(rb"\r?\n\r?\n")
-HTTP_START = re.compile(rb"^[A-Za-z]{3,10} ")
-# OpenVPN TCP framing: 2-byte length, then opcode<<3|keyid. Client hello = P_CONTROL_HARD_RESET_CLIENT_V2 (0x38)
-OVPN_START = re.compile(rb"\x00[\x0e-\xff]\x38")
-GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-
-
-def close(w):
-    try:
-        w.close()
-    except Exception:
-        pass
-
-
-def ws_encode(data):
-    n = len(data)
-    if n < 126:
-        head = struct.pack("!BB", 0x82, n)
-    elif n < 65536:
-        head = struct.pack("!BBH", 0x82, 126, n)
-    else:
-        head = struct.pack("!BBQ", 0x82, 127, n)
-    return head + data
-
-
-class WSDecoder:
-    """Streaming decoder for client->server frames. feed() returns (payload, control_replies, closed)."""
-
-    def __init__(self):
-        self.buf = b""
-
-    def feed(self, data):
-        self.buf += data
-        out, ctl, closed = [], [], False
-        while True:
-            b = self.buf
-            if len(b) < 2:
-                break
-            op, masked, n, pos = b[0] & 0x0F, b[1] & 0x80, b[1] & 0x7F, 2
-            if n == 126:
-                if len(b) < 4:
-                    break
-                n, pos = struct.unpack("!H", b[2:4])[0], 4
-            elif n == 127:
-                if len(b) < 10:
-                    break
-                n, pos = struct.unpack("!Q", b[2:10])[0], 10
-            if n > (1 << 24):
-                raise ValueError("frame too large")
-            key = b""
-            if masked:
-                if len(b) < pos + 4:
-                    break
-                key, pos = b[pos:pos + 4], pos + 4
-            if len(b) < pos + n:
-                break
-            payload = b[pos:pos + n]
-            self.buf = b[pos + n:]
-            if masked:
-                payload = bytes(c ^ key[i & 3] for i, c in enumerate(payload))
-            if op in (0, 1, 2):
-                out.append(payload)
-            elif op == 8:
-                closed = True
-            elif op == 9:
-                ctl.append(b"\x8a" + bytes([len(payload)]) + payload)
-        return b"".join(out), ctl, closed
-
-
-def parse_request(raw):
-    head = raw.split(b"\r\n\r\n", 1)[0].split(b"\n\n", 1)[0]
-    lines = head.replace(b"\r\n", b"\n").split(b"\n")
-    method = lines[0].split(b" ", 1)[0].upper()
-    hdrs = {}
-    for ln in lines[1:]:
-        if b":" in ln:
-            k, v = ln.split(b":", 1)
-            hdrs[k.strip().lower()] = v.strip()
-    return method, hdrs
-
-
-def response_for(method, hdrs):
-    """Returns (bytes, framed_ws)."""
-    if hdrs.get(b"upgrade", b"").lower() == b"websocket":
-        key = hdrs.get(b"sec-websocket-key")
-        if key:
-            acc = base64.b64encode(hashlib.sha1(key + GUID).digest())
-            return (b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                    b"Sec-WebSocket-Accept: " + acc + b"\r\n\r\n"), True
-        return b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n", False
-    if method == b"CONNECT":
-        return b"HTTP/1.1 200 Connection established\r\n\r\n", False
-    return b"HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n", False
-
-
-async def pipe(r, w, st=None):
-    try:
-        while True:
-            d = await r.read(BUF)
-            if not d:
-                break
-            w.write(ws_encode(d) if st and st["framed"] else d)
-            await w.drain()
-    except Exception:
-        pass
-    finally:
-        close(w)
-
-
-async def client_to_server(reader, writer, cw, pending, ws_ok, st):
-    """Waits for the first OpenVPN frame (dropping any junk before it), then forwards raw or de-framed data."""
-    buf, junk, dec, framed = pending, 0, None, False
-    try:
-        while True:
-            if not framed and dec is None:
-                if ws_ok and buf and buf[0] in (0x81, 0x82) and len(buf) > 1 and buf[1] & 0x80:
-                    dec, framed = WSDecoder(), True
-                    st["framed"] = True
-                else:
-                    m = OVPN_START.search(buf)
-                    if m:
-                        buf = buf[m.start():]
-                        dec = False       # raw mode, in sync
-                    elif len(buf) > 2:
-                        junk += len(buf) - 2
-                        buf = buf[-2:]
-                        if junk > MAX_JUNK:
-                            return
-            if framed:
-                payload, ctl, closed = dec.feed(buf)
-                buf = b""
-                for c in ctl:
-                    cw.write(c)
-                if payload:
-                    writer.write(payload)
-                    await writer.drain()
-                if closed:
-                    return
-            elif dec is False and buf:
-                writer.write(buf)
-                await writer.drain()
-                buf = b""
-            d = await asyncio.wait_for(reader.read(BUF), SYNC_TIMEOUT if dec is None else None)
-            if not d:
-                break
-            buf += d
-    except Exception:
-        pass
-    finally:
-        close(writer)
-
-
-async def handle(cr, cw):
-    sw = None
-    try:
-        first = await asyncio.wait_for(cr.read(BUF), HDR_TIMEOUT)
-        if not first:
-            return
-        pending, ws_ok = first, False
-        if HTTP_START.match(first):
-            buf = first
-            while not HDR_END.search(buf):
-                if len(buf) > MAX_HEADER:
-                    return
-                more = await asyncio.wait_for(cr.read(BUF), HDR_TIMEOUT)
-                if not more:
-                    return
-                buf += more
-            m = HDR_END.search(buf)
-            method, hdrs = parse_request(buf[:m.end()])
-            resp, ws_ok = response_for(method, hdrs)
-            cw.write(resp)
-            await cw.drain()
-            pending = buf[m.end():]
-        sr, sw = await asyncio.open_connection(*TARGET)
-        st = {"framed": False}
-        await asyncio.gather(client_to_server(cr, sw, cw, pending, ws_ok, st), pipe(sr, cw, st))
-    except Exception:
-        pass
-    finally:
-        close(cw)
-        if sw is not None:
-            close(sw)
-
-
-async def main():
-    servers = [await asyncio.start_server(handle, "127.0.0.1", INTERNAL_PORT, backlog=1024)]
-    if PUBLIC_PORT:
-        servers.append(await asyncio.start_server(handle, "0.0.0.0", PUBLIC_PORT, backlog=1024))
-    await asyncio.gather(*(s.serve_forever() for s in servers))
-
-
-if __name__ == "__main__":
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        pass
-OVPN_RELAY_EOF
-    chmod 755 /usr/local/bin/ovpn-relay.py
-
-    cat > /usr/local/bin/ovpn-nat << 'OVPN_NAT_EOF'
-#!/bin/bash
-# NAT + forwarding for the OpenVPN client subnets - Script by Coldplay
-SUBNETS="10.8.0.0/24 10.9.0.0/24"
-CHAIN=WSOVPN
-clear_rules() {
-    iptables -t nat -D POSTROUTING -j $CHAIN 2>/dev/null
-    iptables -t nat -F $CHAIN 2>/dev/null; iptables -t nat -X $CHAIN 2>/dev/null
-    iptables -D FORWARD -j $CHAIN 2>/dev/null
-    iptables -F $CHAIN 2>/dev/null; iptables -X $CHAIN 2>/dev/null
-}
-case "$1" in
-apply)
-    clear_rules
-    IFACE=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
-    [[ -n $IFACE ]] || { echo "no default interface"; exit 1; }
-    sysctl -qw net.ipv4.ip_forward=1
-    iptables -t nat -N $CHAIN; iptables -N $CHAIN
-    for s in $SUBNETS; do
-        iptables -t nat -A $CHAIN -s "$s" -o "$IFACE" -j MASQUERADE
-        iptables -A $CHAIN -s "$s" -j ACCEPT
-        iptables -A $CHAIN -d "$s" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-    done
-    iptables -t nat -I POSTROUTING 1 -j $CHAIN
-    iptables -I FORWARD 1 -j $CHAIN ;;
-clear) clear_rules ;;
-*) echo "usage: ovpn-nat apply|clear"; exit 1 ;;
-esac
-OVPN_NAT_EOF
-    chmod 755 /usr/local/bin/ovpn-nat
-    echo 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/99-sshws-ovpn.conf
-    sysctl -qw net.ipv4.ip_forward=1
-
-    OVPN_BIN=$(command -v openvpn)
-    for proto in udp tcp; do
-        cat > /etc/systemd/system/ws-ovpn-$proto.service << EOF
-[Unit]
-Description=OpenVPN ($proto) managed by the VPN panel
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-ExecStart=${OVPN_BIN} --config /etc/sshws/ovpn/$proto.conf
-Restart=on-failure
-RestartSec=3
-LimitNOFILE=65536
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    done
-    # root is kept (no User=) so the PAM helper can read /etc/shadow; openvpn itself drops to nobody (see conf)
-    cat > /etc/systemd/system/ws-ovpn-relay.service << 'EOF'
-[Unit]
-Description=OpenVPN transport relay (payload / HTTP proxy / WebSocket)
-After=network.target ws-ovpn-tcp.service
-
-[Service]
-Type=simple
-User=nobody
-EnvironmentFile=-/etc/sshws/ovpn/relay.env
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-NoNewPrivileges=true
-ExecStart=/usr/bin/python3 /usr/local/bin/ovpn-relay.py
-Restart=always
-RestartSec=2
-LimitNOFILE=65536
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    STUNNEL_BIN=$(command -v stunnel4 || command -v stunnel)
-    cat > /etc/systemd/system/ws-ovpn-tls.service << EOF
-[Unit]
-Description=TLS front for OpenVPN (stunnel, SNI aware)
-After=network.target ws-ovpn-relay.service
-
-[Service]
-Type=simple
-ExecStart=${STUNNEL_BIN} /etc/sshws/ovpn/stunnel.conf
-Restart=always
-RestartSec=3
-LimitNOFILE=65536
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    cat > /etc/systemd/system/ws-ovpn-nat.service << 'EOF'
-[Unit]
-Description=NAT for OpenVPN clients
-After=network-online.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/local/bin/ovpn-nat apply
-ExecStop=/usr/local/bin/ovpn-nat clear
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    systemctl daemon-reload
-    systemctl disable ws-ovpn-udp ws-ovpn-tcp ws-ovpn-relay ws-ovpn-tls ws-ovpn-nat >/dev/null 2>&1
-    OVPN_INFO=$(SSH_PORT=$SSH_PORT python3 /usr/local/bin/ssh-manager-panel.py setup-ovpn 2>&1)
-    if [[ $OVPN_INFO == *ok=1* ]]; then
-        OVPN_OK=1
-        echo -e "  Ready. Choose ports in the panel: OpenVPN Manager."
-    else
-        echo -e "${RED}  OpenVPN setup failed: ${OVPN_INFO}${NC}"
-    fi
-else
-    echo -e "${RED}  OpenVPN could not be installed. Everything else is installed; re-run the installer to retry.${NC}"
-fi
-
-# ---------- Xray-core ----------
-echo -e "${YELLOW}[12/20] Installing Xray-core...${NC}"
-XRAY_OK=0
-if [[ -x /usr/local/bin/xray ]]; then
-    XRAY_OK=1
-    echo -e "  Already installed."
-else
-    if curl -fsSL -m 60 https://github.com/XTLS/Xray-install/raw/main/install-release.sh -o /tmp/xray-install.sh \
-       && bash /tmp/xray-install.sh install >/tmp/xray-install.log 2>&1 && [[ -x /usr/local/bin/xray ]]; then
-        XRAY_OK=1
-    else
-        echo -e "${RED}  Xray-core could not be installed (see /tmp/xray-install.log).${NC}"
-        echo -e "${YELLOW}  Everything else is installed. Retry from the panel (Xray Manager) or menu option 13.${NC}"
-    fi
-    rm -f /tmp/xray-install.sh
-fi
-
-echo -e "${YELLOW}[13/20] Setting up the Xray inbound manager...${NC}"
-XRAY_VER=""
-if [[ $XRAY_OK == 1 ]]; then
-    systemctl disable --now xray >/dev/null 2>&1      # the installer's own service is not used
-    XRAY_INFO=$(SSH_PORT=$SSH_PORT python3 /usr/local/bin/ssh-manager-panel.py setup-xray 2>&1)
-    XRAY_VER=$(echo "$XRAY_INFO" | awk -F= '$1=="version"{print $2}')
-    if [[ -z $XRAY_VER ]]; then
-        echo -e "${RED}  Xray service setup failed: ${XRAY_INFO}${NC}"
-    else
-        echo -e "  Ready. Add inbounds in the panel: Xray Manager."
-    fi
-else
-    echo -e "  Skipped (Xray-core is not installed)."
-fi
-
-# ---------- SlowDNS (dnstt) ----------
-# ---------- small-VPS friendly builds: one job at a time, low priority, temporary swap, build files on disk (not RAM) ----------
+# ---------- small-VPS friendly build: one job at a time, low priority, temporary swap if needed ----------
 MEM_MB=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
 CPUS=$(nproc 2>/dev/null || echo 1)
 if (( MEM_MB < 2000 || CPUS < 2 )); then BUILD_JOBS=1; else BUILD_JOBS=$(( CPUS > 4 ? 4 : CPUS )); fi
@@ -7689,7 +4926,6 @@ build_swap_on() {
     local swp free
     swp=$(awk '/SwapTotal/{print int($2/1024)}' /proc/meminfo)
     (( MEM_MB + swp >= 2500 )) && return 0
-    [[ -x /usr/local/bin/dnstt-server && -x /usr/local/bin/udp-custom-server && -x /usr/local/bin/amneziawg-go && -x /usr/local/bin/slipstream-server ]] && return 0
     free=$(df -Pm /var/tmp 2>/dev/null | awk 'NR==2{print $4}')
     (( ${free:-0} >= 3000 )) || return 0
     local f=/var/tmp/ws-build.swap
@@ -7708,1337 +4944,30 @@ build_swap_off() {
 }
 trap build_swap_off EXIT
 
-echo -e "${YELLOW}[14/20] Installing SlowDNS (dnstt)...${NC}"
-build_swap_on
-SDNS_OK=0
-if [[ ! -x /usr/local/bin/dnstt-server && -f /usr/local/bin/ssh-manager-panel.py ]]; then
-    apt-get install -y --no-install-recommends golang-go git ca-certificates >/dev/null 2>&1
-    sdns_tmp=$(mktemp -d -p /var/tmp)
-    (
-        cd "$sdns_tmp" || exit 1
-        export HOME=/root GOPATH="$sdns_tmp/gopath" GOCACHE="$sdns_tmp/gocache" GOFLAGS="-mod=mod -p=$BUILD_JOBS"
-        git clone -q https://www.bamsoftware.com/git/dnstt.git || exit 1
-        cd dnstt/dnstt-server || exit 1
-        nice -n 15 go build -ldflags="-s -w" -o /usr/local/bin/dnstt-server . || exit 1
-    ) >/tmp/dnstt-build.log 2>&1
-    rm -rf "$sdns_tmp"
-fi
-if [[ -x /usr/local/bin/dnstt-server && -f /usr/local/bin/ssh-manager-panel.py ]]; then
-    mkdir -p /etc/sshws/slowdns
-    cat > /usr/local/bin/slowdns-nat << 'SDNS_NAT_EOF'
-#!/bin/bash
-# Redirects the public DNS port to the local dnstt server - Script by Coldplay
-CHAIN=WSSDNS
-[[ -f /etc/sshws/slowdns/nat.env ]] && . /etc/sshws/slowdns/nat.env
-PUBLIC_PORT=${PUBLIC_PORT:-53}; INTERNAL_PORT=${INTERNAL_PORT:-5300}
-clear_rules() {
-    for ipt in iptables ip6tables; do
-        command -v $ipt >/dev/null 2>&1 || continue
-        $ipt -t nat -D PREROUTING -j $CHAIN 2>/dev/null
-        $ipt -t nat -F $CHAIN 2>/dev/null; $ipt -t nat -X $CHAIN 2>/dev/null
-    done
-}
-case "$1" in
-apply)
-    clear_rules
-    for ipt in iptables ip6tables; do
-        command -v $ipt >/dev/null 2>&1 || continue
-        $ipt -t nat -N $CHAIN 2>/dev/null || continue
-        $ipt -t nat -A $CHAIN -p udp --dport "$PUBLIC_PORT" -j REDIRECT --to-ports "$INTERNAL_PORT"
-        $ipt -t nat -I PREROUTING 1 -j $CHAIN
-    done ;;
-clear) clear_rules ;;
-*) echo "usage: slowdns-nat apply|clear"; exit 1 ;;
-esac
-exit 0
-SDNS_NAT_EOF
-    chmod 755 /usr/local/bin/slowdns-nat
-    # the key is copied to a private runtime directory so the server itself can run as nobody
-    cat > /etc/systemd/system/ws-slowdns.service << 'EOF'
-[Unit]
-Description=SlowDNS (dnstt server) managed by the VPN panel
-After=network-online.target ws-proxy.service
-
-[Service]
-Type=simple
-User=nobody
-RuntimeDirectory=ws-dnstt
-Environment=GOGC=50 GOMEMLIMIT=96MiB
-Nice=-10
-RuntimeDirectoryMode=0700
-EnvironmentFile=-/etc/sshws/slowdns/slowdns.env
-ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/slowdns/server.key /run/ws-dnstt/server.key
-ExecStart=/usr/local/bin/dnstt-server -udp :5300 -privkey-file /run/ws-dnstt/server.key -mtu ${SDNS_MTU} ${SDNS_DOMAIN} ${SDNS_TARGET}
-ExecStartPost=+/usr/local/bin/slowdns-nat apply
-ExecStopPost=+/usr/local/bin/slowdns-nat clear
-NoNewPrivileges=true
-Restart=always
-RestartSec=3
-LimitNOFILE=65536
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    # servers with 1 GB or more of RAM get a looser memory cap: less garbage collection, steadier speed
-    if (( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) >= 900000 )); then
-        sed -i 's/^Environment=GOGC=50 GOMEMLIMIT=96MiB/Environment=GOGC=100 GOMEMLIMIT=256MiB/' /etc/systemd/system/ws-slowdns.service
-    fi
-    systemctl daemon-reload
-    systemctl disable ws-slowdns >/dev/null 2>&1
-    SDNS_INFO=$(SSH_PORT=$SSH_PORT python3 /usr/local/bin/ssh-manager-panel.py setup-slowdns 2>&1)
-    if [[ $SDNS_INFO == *ok=1* ]]; then
-        SDNS_OK=1
-        echo -e "  Ready. Set the nameserver (for example ns.coldplay.com) in the panel: SlowDNS Manager."
-    else
-        echo -e "${RED}  SlowDNS setup failed: ${SDNS_INFO}${NC}"
-    fi
-else
-    echo -e "${RED}  dnstt could not be built (see /tmp/dnstt-build.log). Everything else is installed; re-run the installer to retry.${NC}"
-fi
-
-# ---------- modern Go toolchain (udp_custom and amneziawg-go need Go 1.25+; the distro Go is often older) ----------
-GO_BIN=""
-ensure_modern_go() {
-    if [[ -x /usr/local/go-ws/bin/go ]]; then GO_BIN=/usr/local/go-ws/bin/go; return 0; fi
-    local arch names=() n url ok=0 code
-    case $(uname -m) in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) return 1 ;; esac
-    # newest stable release that really has a Linux archive for this CPU (go.dev publishes the list as JSON)
-    n=$(curl -fsSL -m 30 'https://go.dev/dl/?mode=json' 2>/dev/null | python3 -c '
-import json, sys
-arch = sys.argv[1]
-try:
-    for rel in json.load(sys.stdin):
-        if not rel.get("stable"):
-            continue
-        for f in rel.get("files", []):
-            if f.get("os") == "linux" and f.get("arch") == arch and f.get("kind") == "archive":
-                print(f["filename"]); sys.exit(0)
-except Exception:
-    pass' "$arch" 2>/dev/null)
-    [[ $n =~ ^go[0-9.]+\.linux-${arch}\.tar\.gz$ ]] && names+=("$n")
-    names+=("go1.25.5.linux-${arch}.tar.gz" "go1.25.0.linux-${arch}.tar.gz")
-    rm -f /var/tmp/go-ws.tgz
-    for n in "${names[@]}"; do
-        for url in "https://go.dev/dl/$n" "https://dl.google.com/go/$n" "https://golang.google.cn/dl/$n"; do
-            code=$(curl -sSL -m 900 -w '%{http_code}' "$url" -o /var/tmp/go-ws.tgz 2>>/tmp/go-fetch.log)
-            if [[ $code == 200 ]] && tar -tzf /var/tmp/go-ws.tgz >/dev/null 2>&1; then ok=1; break 2; fi
-            echo "  Go download failed (HTTP ${code:-none}): $url" | tee -a /tmp/go-fetch.log >&2
-            rm -f /var/tmp/go-ws.tgz
-        done
-    done
-    if (( ! ok )); then
-        # last resort: the same official builds, republished on GitHub (github.com is reachable when go.dev's download hosts are not)
-        local garch=x64 gurl
-        [[ $arch == arm64 ]] && garch=arm64
-        gurl=$(curl -fsSL -m 60 'https://raw.githubusercontent.com/actions/go-versions/main/versions-manifest.json' 2>/dev/null | python3 -c '
-import json, sys
-arch = sys.argv[1]
-def key(v):
-    try:
-        return tuple(int(x) for x in v.split("-")[0].split("."))
-    except ValueError:
-        return (0,)
-try:
-    rels = [r for r in json.load(sys.stdin) if r.get("stable") and key(r["version"]) >= (1, 25)]
-    rels.sort(key=lambda r: key(r["version"]), reverse=True)
-    for r in rels:
-        for f in r.get("files", []):
-            if f.get("platform") == "linux" and f.get("arch") == arch and f.get("download_url", "").endswith(".tar.gz"):
-                print(f["download_url"]); sys.exit(0)
-except Exception:
-    pass' "$garch" 2>/dev/null)
-        if [[ $gurl == https://github.com/* ]]; then
-            code=$(curl -sSL -m 900 -w '%{http_code}' "$gurl" -o /var/tmp/go-ws.tgz 2>>/tmp/go-fetch.log)
-            if [[ $code == 200 ]] && tar -tzf /var/tmp/go-ws.tgz >/dev/null 2>&1; then ok=1
-            else echo "  Go download failed (HTTP ${code:-none}): $gurl" | tee -a /tmp/go-fetch.log >&2; rm -f /var/tmp/go-ws.tgz; fi
-        else
-            echo "  No Go build found in the GitHub list either." | tee -a /tmp/go-fetch.log >&2
-        fi
-    fi
-    (( ok )) || { echo "  Could not download a Go toolchain (tried ${names[*]}). Details: /tmp/go-fetch.log" | tee -a /tmp/go-fetch.log /tmp/udpcustom-build.log /tmp/awg-build.log >&2; return 1; }
-    rm -rf /usr/local/go-ws.new && mkdir -p /usr/local/go-ws.new || return 1
-    tar -xzf /var/tmp/go-ws.tgz -C /usr/local/go-ws.new $(tar -tzf /var/tmp/go-ws.tgz | grep -qE '^(\./)?go/bin/go$' && echo --strip-components=1) || { rm -rf /usr/local/go-ws.new /var/tmp/go-ws.tgz; return 1; }
-    rm -rf /usr/local/go-ws && mv /usr/local/go-ws.new /usr/local/go-ws
-    rm -f /var/tmp/go-ws.tgz
-    GO_BIN=/usr/local/go-ws/bin/go
-    [[ -x $GO_BIN ]]
-}
-public_host() {
-    local h=${DOMAIN:-}
-    [[ -z $h ]] && h=$(curl -s -m 5 ifconfig.me 2>/dev/null)
-    [[ -z $h ]] && h=$(hostname -I | awk '{print $1}')
-    echo "$h"
-}
-
-# ---------- UDP Custom (udp_custom server) ----------
-echo -e "${YELLOW}[15/20] Installing UDP Custom...${NC}"
-UDPC_OK=0
-UDPC_COMMIT=1a2fd5e331ba864d65860a4b9d65ef83122eee26
-UDPC_LISTEN=36712
-UDPC_RANGE=1-65500
-if [[ ! -x /usr/local/bin/udp-custom-server ]]; then
-    apt-get install -y --no-install-recommends git ca-certificates >/dev/null 2>&1
-    if ensure_modern_go; then
-        udpc_tmp=$(mktemp -d -p /var/tmp)
-        (
-            cd "$udpc_tmp" || exit 1
-            export HOME=/root GOPATH="$udpc_tmp/gopath" GOCACHE="$udpc_tmp/gocache" GOTOOLCHAIN=local CGO_ENABLED=0
-            git clone -q https://github.com/NNdroid/udp_custom.git src || exit 1
-            cd src && git checkout -q "$UDPC_COMMIT" || exit 1
-            GOFLAGS="-p=$BUILD_JOBS" nice -n 15 "$GO_BIN" build -trimpath -ldflags="-s -w" -o /usr/local/bin/udp-custom-server . || exit 1
-        ) >/tmp/udpcustom-build.log 2>&1
-        rm -rf "$udpc_tmp"
-    fi
-fi
-if [[ -x /usr/local/bin/udp-custom-server ]]; then
-    mkdir -p /etc/sshws/udpcustom
-    chmod 700 /etc/sshws/udpcustom
-    if [[ ! -s /etc/sshws/udpcustom/config.json ]]; then
-        UDPC_PASS=$(openssl rand -base64 24 | tr -d '/+=\n' | cut -c1-24)
-        UDPC_HOST=$(public_host) UDPC_PASS=$UDPC_PASS UDPC_LISTEN=$UDPC_LISTEN UDPC_RANGE=$UDPC_RANGE SSH_PORT=$SSH_PORT python3 - << 'PY'
-import json, os
-cfg = {
-    "listen": ":" + os.environ["UDPC_LISTEN"],
-    "port_range": os.environ["UDPC_RANGE"],
-    "host": os.environ["UDPC_HOST"],
-    "target": "tcp://127.0.0.1:" + os.environ["SSH_PORT"],
-    "passwords": [os.environ["UDPC_PASS"]],
-    "magic": "UDPC",
-    "origdst": True,
-    "sendsock_max": 512,
-    "log_level": "warn",
-}
-p = "/etc/sshws/udpcustom/config.json"
-fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, "w") as f:
-    json.dump(cfg, f, indent=2)
-PY
-    fi
-    python3 - << 'PY'
-import json
-p = "/etc/sshws/udpcustom/config.json"
-try:
-    c = json.load(open(p))
-    if c.get("port_range") == "25000-25499":
-        c["port_range"] = "1-65500"
-        json.dump(c, open(p, "w"), indent=2)
-except Exception:
-    pass
-PY
-    cat > /usr/local/bin/udpcustom-nat << 'UDPC_NAT_EOF'
-#!/bin/bash
-# Redirects the public UDP Custom port range (default 1-65500) to the local server port - Script by Coldplay
-# Ports used by anything else (listening services, WireGuard, DNS tunnels, OpenVPN, ...) are skipped automatically.
-CHAIN=WSUDPC
-CFG=/etc/sshws/udpcustom/config.json
-STATE=/run/udpcustom-nat.state
-RANGE=$(python3 -c 'import json;print(json.load(open("'$CFG'")).get("port_range",""))' 2>/dev/null)
-LISTEN=$(python3 -c 'import json;print(json.load(open("'$CFG'")).get("listen",":36712").split(":")[-1])' 2>/dev/null)
-clear_rules() {
-    for ipt in iptables ip6tables; do
-        command -v $ipt >/dev/null 2>&1 || continue
-        $ipt -t nat -D PREROUTING -j $CHAIN 2>/dev/null
-        $ipt -t nat -F $CHAIN 2>/dev/null; $ipt -t nat -X $CHAIN 2>/dev/null
-    done
-}
-skip_ports() {   # UDP ports that must not be redirected (one per line)
-    {
-        echo -e "53\n67\n68\n123\n$LISTEN"
-        ss -H -lnu 2>/dev/null | awk '{n=split($5,a,":"); print a[n]}'
-        python3 - << 'PY' 2>/dev/null
-import json
-def j(p):
-    try:
-        return json.load(open(p))
-    except Exception:
-        return {}
-def env(p):
-    d = {}
-    try:
-        for l in open(p):
-            if "=" in l:
-                k, v = l.strip().split("=", 1); d[k] = v
-    except OSError:
-        pass
-    return d
-for f in ("slowdns.json", "slipstream.json"):
-    d = j("/etc/sshws/" + f)
-    if d.get("domain"):
-        print(d.get("public_port", "53"))
-for p, k in (("/etc/sshws/awg/params.env", "AWG_PORT"), ("/etc/sshws/wg/params.env", "WG_PORT")):
-    v = env(p).get(k)
-    if v:
-        print(v)
-u = j("/etc/sshws/ovpn.json").get("ports", {}).get("udp")
-if u:
-    print(u)
-PY
-    } | grep -E '^[0-9]+$' | sort -un
-}
-build() {
-    [[ $RANGE =~ ^([0-9]+)-([0-9]+)$ ]] || return 0
-    local lo=${BASH_REMATCH[1]} hi=${BASH_REMATCH[2]} skip p ipt
-    skip=$(skip_ports | awk -v lo="$lo" -v hi="$hi" '$1>=lo && $1<=hi')
-    clear_rules
-    for ipt in iptables ip6tables; do
-        command -v $ipt >/dev/null 2>&1 || continue
-        $ipt -t nat -N $CHAIN 2>/dev/null || continue
-        for p in $skip; do $ipt -t nat -A $CHAIN -p udp --dport "$p" -j RETURN; done
-        $ipt -t nat -A $CHAIN -p udp --dport "$lo:$hi" -j REDIRECT --to-ports "$LISTEN"
-        $ipt -t nat -I PREROUTING 1 -j $CHAIN
-    done
-    echo "$RANGE $LISTEN $(echo $skip)" > $STATE
-}
-case "$1" in
-apply) build ;;
-watch)   # cheap: only rebuild when the set of used ports changed
-    [[ $RANGE =~ ^([0-9]+)-([0-9]+)$ ]] || exit 0
-    now="$RANGE $LISTEN $(skip_ports | awk -v lo="${BASH_REMATCH[1]}" -v hi="${BASH_REMATCH[2]}" '$1>=lo && $1<=hi' | tr '\n' ' ' | sed 's/ $//')"
-    if [[ $(cat $STATE 2>/dev/null) != "$now" ]] || ! iptables -t nat -C PREROUTING -j $CHAIN 2>/dev/null; then build; fi ;;
-clear) clear_rules; rm -f $STATE ;;
-*) echo "usage: udpcustom-nat apply|watch|clear"; exit 1 ;;
-esac
-exit 0
-UDPC_NAT_EOF
-    chmod 755 /usr/local/bin/udpcustom-nat
-    cat > /usr/local/bin/udpcustom-info << 'UDPC_INFO_EOF'
-#!/bin/bash
-# Shows what to enter in the app: Settings > UDP Custom
-python3 - << 'PY'
-import json
-c = json.load(open("/etc/sshws/udpcustom/config.json"))
-print("Server host :", c.get("host"))
-print("Port range  :", c.get("port_range"), "(server listens on UDP", c.get("listen", "").lstrip(":") + ")")
-print("Password    :", c["passwords"][0])
-print("Forwards to :", c.get("target"))
-PY
-UDPC_INFO_EOF
-    chmod 755 /usr/local/bin/udpcustom-info
-    cat > /etc/systemd/system/ws-udpcustom.service << 'EOF'
-[Unit]
-Description=UDP Custom (udp_custom server) managed by the VPN panel
-After=network-online.target ssh.service
-
-[Service]
-Type=simple
-User=nobody
-RuntimeDirectory=ws-udpcustom
-Environment=GOGC=50 GOMEMLIMIT=96MiB
-RuntimeDirectoryMode=0700
-ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/udpcustom/config.json /run/ws-udpcustom/config.json
-ExecStart=/usr/local/bin/udp-custom-server -c /run/ws-udpcustom/config.json
-ExecStartPost=+/usr/local/bin/udpcustom-nat apply
-ExecStopPost=+/usr/local/bin/udpcustom-nat clear
-NoNewPrivileges=true
-Restart=always
-RestartSec=3
-LimitNOFILE=65536
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    cat > /etc/systemd/system/ws-udpcustom-watch.service << 'EOF'
-[Unit]
-Description=Skip newly used UDP ports in the UDP Custom redirect
-
-[Service]
-Type=oneshot
-ExecStart=/bin/sh -c 'systemctl is-active --quiet ws-udpcustom && exec /usr/local/bin/udpcustom-nat watch || exit 0'
-EOF
-    cat > /etc/systemd/system/ws-udpcustom-watch.timer << 'EOF'
-[Unit]
-Description=Check UDP Custom port skipping every 2 minutes
-
-[Timer]
-OnBootSec=2min
-OnUnitActiveSec=2min
-AccuracySec=15s
-
-[Install]
-WantedBy=timers.target
-EOF
-    systemctl daemon-reload
-    systemctl enable --now ws-udpcustom-watch.timer >/dev/null 2>&1
-    systemctl enable ws-udpcustom >/dev/null 2>&1
-    systemctl restart ws-udpcustom
-    sleep 1
-    if systemctl is-active --quiet ws-udpcustom; then
-        UDPC_OK=1
-        echo -e "  Ready. Show the app settings with: udpcustom-info"
-    else
-        echo -e "${RED}  UDP Custom did not start (check: journalctl -u ws-udpcustom).${NC}"
-    fi
-else
-    echo -e "${RED}  udp_custom could not be built (see /tmp/udpcustom-build.log). Everything else is installed; re-run the installer to retry.${NC}"
-fi
-
-# ---------- AmneziaWG (amneziawg-go + amneziawg-tools) ----------
-echo -e "${YELLOW}[16/20] Installing AmneziaWG...${NC}"
-AWG_OK=0
-AWG_GO_COMMIT=08fe3d33bbb116be09a6183d02609311b8b0c9e8
-AWG_TOOLS_COMMIT=ee0f0a9aa34ff0a0da4b3433b9512781cfe02843
-AWG_PORT=51820
-AWG_NET=10.66.66
-if [[ ! -x /usr/local/bin/amneziawg-go || ! -x /usr/local/bin/awg-quick || ! -x /usr/local/bin/awg ]]; then
-    apt-get install -y --no-install-recommends git ca-certificates build-essential iptables iproute2 >/dev/null 2>&1
-    if ensure_modern_go; then
-        awg_tmp=$(mktemp -d -p /var/tmp)
-        (
-            cd "$awg_tmp" || exit 1
-            export HOME=/root GOPATH="$awg_tmp/gopath" GOCACHE="$awg_tmp/gocache" GOTOOLCHAIN=local
-            git clone -q https://github.com/amnezia-vpn/amneziawg-go.git go || exit 1
-            ( cd go && git checkout -q "$AWG_GO_COMMIT" && GOFLAGS="-p=$BUILD_JOBS" PATH="$(dirname "$GO_BIN"):$PATH" nice -n 15 make -j"$BUILD_JOBS" && install -m 0755 amneziawg-go /usr/local/bin/amneziawg-go ) || exit 1
-            git clone -q https://github.com/amnezia-vpn/amneziawg-tools.git tools || exit 1
-            ( cd tools && git checkout -q "$AWG_TOOLS_COMMIT" && nice -n 15 make -j"$BUILD_JOBS" -C src PREFIX=/usr/local WITH_BASHCOMPLETION=no WITH_SYSTEMDUNITS=no install ) || exit 1
-        ) >/tmp/awg-build.log 2>&1
-        rm -rf "$awg_tmp"
-    fi
-fi
-if [[ -x /usr/local/bin/amneziawg-go && -x /usr/local/bin/awg-quick && -x /usr/local/bin/awg ]]; then
-    mkdir -p /etc/amnezia/amneziawg /etc/sshws/awg/clients
-    chmod 700 /etc/amnezia/amneziawg /etc/sshws/awg /etc/sshws/awg/clients
-    if [[ ! -s /etc/amnezia/amneziawg/awg0.conf ]]; then
-        rnd() { shuf -i "$1-$2" -n 1; }
-        AWG_PRIV=$(/usr/local/bin/awg genkey)
-        AWG_PUB=$(echo "$AWG_PRIV" | /usr/local/bin/awg pubkey)
-        JC=$(rnd 4 8); JMIN=$(rnd 40 64); JMAX=$(rnd 90 200)
-        S1=$(rnd 15 120); S2=$(rnd 15 120)
-        while [[ $((S1 + 56)) -eq $S2 ]]; do S2=$(rnd 15 120); done
-        mapfile -t HS < <(shuf -i 5-2147483647 -n 4)
-        umask 077
-        cat > /etc/sshws/awg/params.env << EOF
-AWG_PORT=${AWG_PORT}
-AWG_NET=${AWG_NET}
-AWG_PUBLIC_KEY=${AWG_PUB}
-JC=${JC}
-JMIN=${JMIN}
-JMAX=${JMAX}
-S1=${S1}
-S2=${S2}
-H1=${HS[0]}
-H2=${HS[1]}
-H3=${HS[2]}
-H4=${HS[3]}
-EOF
-        cat > /etc/amnezia/amneziawg/awg0.conf << EOF
-[Interface]
-PrivateKey = ${AWG_PRIV}
-Address = ${AWG_NET}.1/24
-ListenPort = ${AWG_PORT}
-Jc = ${JC}
-Jmin = ${JMIN}
-Jmax = ${JMAX}
-S1 = ${S1}
-S2 = ${S2}
-H1 = ${HS[0]}
-H2 = ${HS[1]}
-H3 = ${HS[2]}
-H4 = ${HS[3]}
-PostUp = iptables -t nat -A POSTROUTING -s ${AWG_NET}.0/24 ! -d ${AWG_NET}.0/24 -j MASQUERADE
-PostUp = iptables -I FORWARD -i awg0 -j ACCEPT
-PostUp = iptables -I FORWARD -o awg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-PostDown = iptables -t nat -D POSTROUTING -s ${AWG_NET}.0/24 ! -d ${AWG_NET}.0/24 -j MASQUERADE
-PostDown = iptables -D FORWARD -i awg0 -j ACCEPT
-PostDown = iptables -D FORWARD -o awg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-EOF
-        umask 022
-    fi
-    echo 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/99-sshws-awg.conf
-    sysctl -qw net.ipv4.ip_forward=1
-    cat > /usr/local/bin/awg-client << 'AWG_CLIENT_EOF'
-#!/usr/bin/env python3
-"""AmneziaWG client manager - Script by Coldplay
-usage: awg-client add NAME | show NAME | list | remove NAME"""
-import os, re, subprocess, sys, urllib.request
-
-CONF = "/etc/amnezia/amneziawg/awg0.conf"
-DIR = "/etc/sshws/awg"
-CLIENTS = DIR + "/clients"
-NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
-
-def env():
-    d = {}
-    for line in open(DIR + "/params.env"):
-        if "=" in line:
-            k, v = line.strip().split("=", 1)
-            d[k] = v
-    return d
-
-def host():
-    try:
-        h = open("/etc/sshws/domain").read().strip()
-        if h:
-            return h
-    except OSError:
-        pass
-    try:
-        return urllib.request.urlopen("https://ifconfig.me", timeout=5).read().decode().strip()
-    except Exception:
-        return subprocess.check_output(["hostname", "-I"]).decode().split()[0]
-
-def awg(*a, inp=None):
-    return subprocess.run(["/usr/local/bin/awg", *a], input=inp, capture_output=True, text=True, check=True).stdout.strip()
-
-def used_ips():
-    return {int(m.group(1)) for m in re.finditer(r"AllowedIPs\s*=\s*[0-9.]+\.(\d+)/32", open(CONF).read())}
-
-def render(priv, ip, e):
-    return (
-        "[Interface]\n"
-        f"PrivateKey = {priv}\nAddress = {e['AWG_NET']}.{ip}/32\nDNS = 1.1.1.1\nMTU = 1280\n"
-        f"Jc = {e['JC']}\nJmin = {e['JMIN']}\nJmax = {e['JMAX']}\nS1 = {e['S1']}\nS2 = {e['S2']}\n"
-        f"H1 = {e['H1']}\nH2 = {e['H2']}\nH3 = {e['H3']}\nH4 = {e['H4']}\n\n"
-        "[Peer]\n"
-        f"PublicKey = {e['AWG_PUBLIC_KEY']}\nAllowedIPs = 0.0.0.0/0\nEndpoint = {host()}:{e['AWG_PORT']}\nPersistentKeepalive = 25\n"
-    )
-
-def live():
-    return subprocess.run(["/usr/local/bin/awg", "show", "awg0"], capture_output=True).returncode == 0
-
-def main():
-    if os.geteuid() != 0:
-        sys.exit("Run as root.")
-    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
-    name = sys.argv[2] if len(sys.argv) > 2 else ""
-    e = env()
-    if cmd == "list":
-        for f in sorted(os.listdir(CLIENTS)):
-            print(f[:-5])
-    elif cmd == "show" and NAME_RE.match(name):
-        sys.stdout.write(open(f"{CLIENTS}/{name}.conf").read())
-    elif cmd == "add" and NAME_RE.match(name):
-        path = f"{CLIENTS}/{name}.conf"
-        if os.path.exists(path):
-            sys.exit("A client with that name already exists.")
-        free = [i for i in range(2, 255) if i not in used_ips()]
-        if not free:
-            sys.exit("No free addresses.")
-        ip = free[0]
-        priv = awg("genkey"); pub = awg("pubkey", inp=priv + "\n"); psk = awg("genpsk")
-        text = render(priv, ip, e).replace("PublicKey =", f"PresharedKey = {psk}\nPublicKey =", 1)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
-        with open(CONF, "a") as f:
-            f.write(f"\n# client: {name}\n[Peer]\nPublicKey = {pub}\nPresharedKey = {psk}\nAllowedIPs = {e['AWG_NET']}.{ip}/32\n")
-        if live():
-            pf = f"/run/awg-psk-{os.getpid()}"
-            fd = os.open(pf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(psk + "\n")
-            try:
-                awg("set", "awg0", "peer", pub, "preshared-key", pf, "allowed-ips", f"{e['AWG_NET']}.{ip}/32")
-            finally:
-                os.unlink(pf)
-        sys.stdout.write(text)
-    elif cmd == "remove" and NAME_RE.match(name):
-        path = f"{CLIENTS}/{name}.conf"
-        if not os.path.exists(path):
-            sys.exit("No such client.")
-        s = open(CONF).read()
-        blocks = re.split(r"(?m)^(?=# client: )", s)
-        keep, pub = [], None
-        for b in blocks:
-            if b.startswith(f"# client: {name}\n"):
-                pub = re.search(r"PublicKey = (\S+)", b).group(1)
-            else:
-                keep.append(b)
-        open(CONF, "w").write("".join(keep))
-        if pub and live():
-            awg("set", "awg0", "peer", pub, "remove")
-        os.unlink(path)
-        print("Removed.")
-    else:
-        sys.exit(__doc__)
-
-main()
-AWG_CLIENT_EOF
-    chmod 755 /usr/local/bin/awg-client
-    cat > /etc/systemd/system/ws-awg.service << 'EOF'
-[Unit]
-Description=AmneziaWG server (awg0) managed by the VPN panel
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-Environment=WG_QUICK_USERSPACE_IMPLEMENTATION=/usr/local/bin/amneziawg-go
-Environment=GOGC=50 GOMEMLIMIT=64MiB
-Environment=PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-ExecStart=/usr/local/bin/awg-quick up awg0
-ExecStop=/usr/local/bin/awg-quick down awg0
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    systemctl daemon-reload
-    systemctl enable ws-awg >/dev/null 2>&1
-    systemctl restart ws-awg
-    sleep 1
-    if systemctl is-active --quiet ws-awg && /usr/local/bin/awg show awg0 >/dev/null 2>&1; then
-        AWG_OK=1
-        echo -e "  Ready. Create a client profile with: awg-client add NAME  (import the output in the app)"
-    else
-        echo -e "${RED}  AmneziaWG did not start (check: journalctl -u ws-awg).${NC}"
-    fi
-else
-    echo -e "${RED}  AmneziaWG could not be built (see /tmp/awg-build.log). Everything else is installed; re-run the installer to retry.${NC}"
-fi
-
-# ---------- QUICStorm (QUIC over DNS) server ----------
-echo -e "${YELLOW}[17/20] Installing QUICStorm (QUIC over DNS)...${NC}"
-SS_OK=0
-SS_COMMIT=7de506b222c83ae97a19a618e33fe26899af1bd5
-# remove lines an earlier run of the Rust installer left in shell startup files (they pointed at a deleted temp folder)
-sed -i -E '\|/var/tmp/tmp\.[A-Za-z0-9]+/cargo/env|d' /root/.bashrc /root/.profile /root/.bash_profile /root/.zshenv /root/.zprofile 2>/dev/null
-if [[ ! -x /usr/local/bin/slipstream-server ]]; then
-    apt-get install -y --no-install-recommends git ca-certificates curl build-essential cmake pkg-config libssl-dev perl >/dev/null 2>&1
-    ss_tmp=$(mktemp -d -p /var/tmp)
-    (
-        cd "$ss_tmp" || exit 1
-        export HOME=/root CARGO_HOME="$ss_tmp/cargo" RUSTUP_HOME="$ss_tmp/rustup"
-        curl -fsSL -m 120 https://sh.rustup.rs -o rustup.sh || exit 1
-        sh rustup.sh -y --no-modify-path --profile minimal --default-toolchain stable >/dev/null 2>&1 || exit 1
-        export PATH="$CARGO_HOME/bin:$PATH"
-        git clone -q https://github.com/Mygod/slipstream-rust.git src || exit 1
-        cd src && git checkout -q "$SS_COMMIT" && git submodule update --init --recursive -q || exit 1
-        export CARGO_BUILD_JOBS=$BUILD_JOBS CMAKE_BUILD_PARALLEL_LEVEL=$BUILD_JOBS CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0
-        (( BUILD_JOBS == 1 )) && export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-        nice -n 15 cargo build --release -p slipstream-server || exit 1
-        install -m 0755 target/release/slipstream-server /usr/local/bin/slipstream-server
-    ) >/tmp/slipstream-build.log 2>&1
-    rm -rf "$ss_tmp"
-fi
-if [[ -x /usr/local/bin/slipstream-server && -f /usr/local/bin/ssh-manager-panel.py ]]; then
-    mkdir -p /etc/sshws/slipstream
-    chmod 700 /etc/sshws/slipstream
-    if [[ ! -s /etc/sshws/slipstream/cert.pem || ! -s /etc/sshws/slipstream/key.pem ]]; then
-        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj "/CN=slipstream" \
-            -keyout /etc/sshws/slipstream/key.pem -out /etc/sshws/slipstream/cert.pem >/dev/null 2>&1
-        chmod 600 /etc/sshws/slipstream/key.pem; chmod 644 /etc/sshws/slipstream/cert.pem
-    fi
-    [[ -s /etc/sshws/slipstream/reset-seed ]] || { openssl rand -hex 16 > /etc/sshws/slipstream/reset-seed; chmod 600 /etc/sshws/slipstream/reset-seed; }
-    cat > /usr/local/bin/slipstream-nat << 'SS_NAT_EOF'
-#!/bin/bash
-# Redirects the public DNS port to the local QUICStorm server - Script by Coldplay
-CHAIN=WSSLIP
-[[ -f /etc/sshws/slipstream/nat.env ]] && . /etc/sshws/slipstream/nat.env
-PUBLIC_PORT=${PUBLIC_PORT:-53}; INTERNAL_PORT=${INTERNAL_PORT:-5301}
-clear_rules() {
-    for ipt in iptables ip6tables; do
-        command -v $ipt >/dev/null 2>&1 || continue
-        $ipt -t nat -D PREROUTING -j $CHAIN 2>/dev/null
-        $ipt -t nat -F $CHAIN 2>/dev/null; $ipt -t nat -X $CHAIN 2>/dev/null
-    done
-}
-case "$1" in
-apply)
-    clear_rules
-    for ipt in iptables ip6tables; do
-        command -v $ipt >/dev/null 2>&1 || continue
-        $ipt -t nat -N $CHAIN 2>/dev/null || continue
-        $ipt -t nat -A $CHAIN -p udp --dport "$PUBLIC_PORT" -j REDIRECT --to-ports "$INTERNAL_PORT"
-        $ipt -t nat -I PREROUTING 1 -j $CHAIN
-    done ;;
-clear) clear_rules ;;
-*) echo "usage: slipstream-nat apply|clear"; exit 1 ;;
-esac
-exit 0
-SS_NAT_EOF
-    chmod 755 /usr/local/bin/slipstream-nat
-    cat > /usr/local/bin/slipstream-info << 'SS_INFO_EOF'
-#!/bin/bash
-# Shows what to enter in the app: Settings > QUICStorm
-D=/etc/sshws/slipstream
-[[ -f $D/slipstream.env ]] && . $D/slipstream.env
-PORT=$(python3 -c 'import json;print(json.load(open("/etc/sshws/slipstream.json")).get("public_port","53"))' 2>/dev/null)
-echo "Nameserver (NS): ${SS_DOMAIN:-not set (panel > QUICStorm Manager)}"
-echo "Public UDP    : ${PORT:-53}"
-echo "Forwards to   : ${SS_TARGET:-127.0.0.1:22}"
-echo "Fingerprint   : $(openssl x509 -in $D/cert.pem -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)"
-echo
-echo "Server certificate (paste into the app, optional but recommended):"
-cat $D/cert.pem
-SS_INFO_EOF
-    chmod 755 /usr/local/bin/slipstream-info
-    ln -sf /usr/local/bin/slipstream-info /usr/local/bin/quicstorm-info
-    cat > /etc/systemd/system/ws-slipstream.service << 'EOF'
-[Unit]
-Description=QUICStorm server (QUIC over DNS) managed by the VPN panel
-After=network-online.target ssh.service
-
-[Service]
-Type=simple
-User=nobody
-RuntimeDirectory=ws-slipstream
-RuntimeDirectoryMode=0700
-EnvironmentFile=-/etc/sshws/slipstream/slipstream.env
-ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/slipstream/key.pem /run/ws-slipstream/key.pem
-ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/slipstream/cert.pem /run/ws-slipstream/cert.pem
-ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/slipstream/reset-seed /run/ws-slipstream/reset-seed
-ExecStart=/usr/local/bin/slipstream-server --dns-listen-port ${SS_INTERNAL} --target-address ${SS_TARGET} --domain ${SS_DOMAIN} --cert /run/ws-slipstream/cert.pem --key /run/ws-slipstream/key.pem --reset-seed /run/ws-slipstream/reset-seed
-ExecStartPost=+/usr/local/bin/slipstream-nat apply
-ExecStopPost=+/usr/local/bin/slipstream-nat clear
-NoNewPrivileges=true
-Restart=always
-RestartSec=3
-LimitNOFILE=65536
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    systemctl daemon-reload
-    systemctl disable ws-slipstream >/dev/null 2>&1
-    SS_INFO=$(SSH_PORT=$SSH_PORT python3 /usr/local/bin/ssh-manager-panel.py setup-slipstream 2>&1)
-    if [[ $SS_INFO == *ok=1* ]]; then
-        SS_OK=1
-        echo -e "  Ready. Set the nameserver (for example ns.coldplay.com) in the panel: QUICStorm Manager."
-    else
-        echo -e "${RED}  QUICStorm setup failed: ${SS_INFO}${NC}"
-    fi
-else
-    echo -e "${RED}  The QUICStorm server could not be built (see /tmp/slipstream-build.log). Everything else is installed; re-run the installer to retry.${NC}"
-fi
-
-build_swap_off
-apt-get clean >/dev/null 2>&1
-
-# ---------- WireGuard (kernel module + wireguard-tools) ----------
-echo -e "${YELLOW}[18/20] Installing WireGuard...${NC}"
-WG_OK=0
-WG_PORT=51821
-WG_NET=10.77.77
-apt-get install -y wireguard wireguard-tools iptables iproute2 >/dev/null 2>&1
-if command -v wg >/dev/null 2>&1 && command -v wg-quick >/dev/null 2>&1; then
-    mkdir -p /etc/wireguard /etc/sshws/wg/clients
-    chmod 700 /etc/wireguard /etc/sshws/wg /etc/sshws/wg/clients
-    echo 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/99-sshws-wg.conf
-    sysctl -qw net.ipv4.ip_forward=1
-    if [[ ! -s /etc/wireguard/wg0.conf ]]; then
-        umask 077
-        WG_PRIV=$(wg genkey)
-        WG_PUB=$(echo "$WG_PRIV" | wg pubkey)
-        cat > /etc/sshws/wg/params.env << EOF
-WG_PORT=${WG_PORT}
-WG_NET=${WG_NET}
-WG_PUBLIC_KEY=${WG_PUB}
-EOF
-        cat > /etc/wireguard/wg0.conf << EOF
-[Interface]
-PrivateKey = ${WG_PRIV}
-Address = ${WG_NET}.1/24
-ListenPort = ${WG_PORT}
-PostUp = iptables -t nat -A POSTROUTING -s ${WG_NET}.0/24 ! -d ${WG_NET}.0/24 -j MASQUERADE
-PostUp = iptables -I FORWARD -i wg0 -j ACCEPT
-PostUp = iptables -I FORWARD -o wg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-PostDown = iptables -t nat -D POSTROUTING -s ${WG_NET}.0/24 ! -d ${WG_NET}.0/24 -j MASQUERADE
-PostDown = iptables -D FORWARD -i wg0 -j ACCEPT
-PostDown = iptables -D FORWARD -o wg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-EOF
-        umask 022
-    fi
-    cat > /usr/local/bin/wg-client << 'WG_CLIENT_EOF'
-#!/usr/bin/env python3
-"""WireGuard client manager - Script by Coldplay
-usage: wg-client add NAME | show NAME | list | remove NAME"""
-import os, re, subprocess, sys, urllib.request
-
-CONF = "/etc/wireguard/wg0.conf"
-DIR = "/etc/sshws/wg"
-CLIENTS = DIR + "/clients"
-NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
-
-def env():
-    d = {}
-    for line in open(DIR + "/params.env"):
-        if "=" in line:
-            k, v = line.strip().split("=", 1)
-            d[k] = v
-    return d
-
-def host():
-    try:
-        h = open("/etc/sshws/domain").read().strip()
-        if h:
-            return h
-    except OSError:
-        pass
-    try:
-        return urllib.request.urlopen("https://ifconfig.me", timeout=5).read().decode().strip()
-    except Exception:
-        return subprocess.check_output(["hostname", "-I"]).decode().split()[0]
-
-def awg(*a, inp=None):
-    return subprocess.run(["/usr/bin/wg", *a], input=inp, capture_output=True, text=True, check=True).stdout.strip()
-
-def used_ips():
-    return {int(m.group(1)) for m in re.finditer(r"AllowedIPs\s*=\s*[0-9.]+\.(\d+)/32", open(CONF).read())}
-
-def render(priv, ip, e):
-    return (
-        "[Interface]\n"
-        f"PrivateKey = {priv}\nAddress = {e['WG_NET']}.{ip}/32\nDNS = 1.1.1.1\nMTU = 1380\n\n"
-        "[Peer]\n"
-        f"PublicKey = {e['WG_PUBLIC_KEY']}\nAllowedIPs = 0.0.0.0/0\nEndpoint = {host()}:{e['WG_PORT']}\nPersistentKeepalive = 25\n"
-    )
-
-def live():
-    return subprocess.run(["/usr/bin/wg", "show", "wg0"], capture_output=True).returncode == 0
-
-def main():
-    if os.geteuid() != 0:
-        sys.exit("Run as root.")
-    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
-    name = sys.argv[2] if len(sys.argv) > 2 else ""
-    e = env()
-    if cmd == "list":
-        for f in sorted(os.listdir(CLIENTS)):
-            print(f[:-5])
-    elif cmd == "show" and NAME_RE.match(name):
-        sys.stdout.write(open(f"{CLIENTS}/{name}.conf").read())
-    elif cmd == "add" and NAME_RE.match(name):
-        path = f"{CLIENTS}/{name}.conf"
-        if os.path.exists(path):
-            sys.exit("A client with that name already exists.")
-        free = [i for i in range(2, 255) if i not in used_ips()]
-        if not free:
-            sys.exit("No free addresses.")
-        ip = free[0]
-        priv = awg("genkey"); pub = awg("pubkey", inp=priv + "\n"); psk = awg("genpsk")
-        text = render(priv, ip, e).replace("PublicKey =", f"PresharedKey = {psk}\nPublicKey =", 1)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
-        with open(CONF, "a") as f:
-            f.write(f"\n# client: {name}\n[Peer]\nPublicKey = {pub}\nPresharedKey = {psk}\nAllowedIPs = {e['WG_NET']}.{ip}/32\n")
-        if live():
-            pf = f"/run/wg-psk-{os.getpid()}"
-            fd = os.open(pf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(psk + "\n")
-            try:
-                awg("set", "wg0", "peer", pub, "preshared-key", pf, "allowed-ips", f"{e['WG_NET']}.{ip}/32")
-            finally:
-                os.unlink(pf)
-        sys.stdout.write(text)
-    elif cmd == "remove" and NAME_RE.match(name):
-        path = f"{CLIENTS}/{name}.conf"
-        if not os.path.exists(path):
-            sys.exit("No such client.")
-        s = open(CONF).read()
-        blocks = re.split(r"(?m)^(?=# client: )", s)
-        keep, pub = [], None
-        for b in blocks:
-            if b.startswith(f"# client: {name}\n"):
-                pub = re.search(r"PublicKey = (\S+)", b).group(1)
-            else:
-                keep.append(b)
-        open(CONF, "w").write("".join(keep))
-        if pub and live():
-            awg("set", "wg0", "peer", pub, "remove")
-        os.unlink(path)
-        print("Removed.")
-    else:
-        sys.exit(__doc__)
-
-main()
-WG_CLIENT_EOF
-    chmod 755 /usr/local/bin/wg-client
-    cat > /etc/systemd/system/ws-wg.service << 'EOF'
-[Unit]
-Description=WireGuard server (wg0) managed by the VPN panel
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/bin/wg-quick up wg0
-ExecStop=/usr/bin/wg-quick down wg0
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    systemctl daemon-reload
-    systemctl enable ws-wg >/dev/null 2>&1
-    systemctl restart ws-wg
-    sleep 1
-    if systemctl is-active --quiet ws-wg && wg show wg0 >/dev/null 2>&1; then
-        WG_OK=1
-        echo -e "  Ready. Create a client profile with: wg-client add NAME  (or in the panel: WireGuard Manager)"
-    else
-        echo -e "${RED}  WireGuard did not start (check: journalctl -u ws-wg).${NC}"
-    fi
-else
-    echo -e "${RED}  WireGuard tools could not be installed. Everything else is installed; re-run the installer to retry.${NC}"
-fi
-
-# ---------- EtherNova (VPN server with its own user accounts) ----------
-echo -e "${YELLOW}[19/20] Installing EtherNova...${NC}"
-EN_OK=0
-EN_TCP=992
-EN_UDP=1195
-EN_HOME=/opt/ethernova
-EN_VER=v4.44-9807-rtm
-EN_DATE=2025.04.16
-case "$(uname -m)" in
-    x86_64|amd64)  EN_ARCH=x64;   EN_SHA=e423e7f94a9f1f97a77b6dd425ba54505f69978964ff97843c90cc619fb70599 ;;
-    aarch64|arm64) EN_ARCH=arm64; EN_SHA=9ca568a8fc62e166370d3988c592830665a51b4d1a3874e9cb80e45c51083eae ;;
-    *)             EN_ARCH="" ;;
-esac
-en_port_free() {   # en_port_free <tcp|udp> <port>
-    if [[ $1 == tcp ]]; then ! ss -H -lnt "sport = :$2" 2>/dev/null | grep -q .; else ! ss -H -lnu "sport = :$2" 2>/dev/null | grep -q .; fi
-}
-if [[ -z $EN_ARCH ]]; then
-    echo -e "${RED}  EtherNova supports x86_64 and arm64 servers only. Everything else is installed.${NC}"
-else
-    # keep the ports of an earlier install; otherwise take the first free ones
-    if [[ -s /etc/sshws/ethernova/params.env ]]; then
-        EN_TCP=$(awk -F= '$1=="EN_TCP"{print $2}' /etc/sshws/ethernova/params.env)
-        EN_UDP=$(awk -F= '$1=="EN_UDP"{print $2}' /etc/sshws/ethernova/params.env)
-    else
-        while ! en_port_free tcp "$EN_TCP"; do EN_TCP=$((EN_TCP + 1)); done
-        while ! en_port_free udp "$EN_UDP"; do EN_UDP=$((EN_UDP + 1)); done
-    fi
-    if [[ ! -x $EN_HOME/vpnserver || ! -x $EN_HOME/vpncmd ]]; then
-        apt-get install -y gcc make libc6-dev ca-certificates curl >/dev/null 2>&1
-        EN_TMP=$(mktemp -d /var/tmp/ethernova.XXXXXX)
-        EN_FILE="softether-vpnserver-${EN_VER}-${EN_DATE}-linux-${EN_ARCH}-64bit.tar.gz"
-        if curl -fsSL -m 300 -o "$EN_TMP/en.tar.gz" "https://github.com/SoftEtherVPN/SoftEtherVPN_Stable/releases/download/${EN_VER}/${EN_FILE}" \
-           && [[ $(sha256sum "$EN_TMP/en.tar.gz" | awk '{print $1}') == "$EN_SHA" ]] \
-           && tar -xzf "$EN_TMP/en.tar.gz" -C "$EN_TMP" \
-           && mkdir -p "$EN_HOME" && cp -a "$EN_TMP/vpnserver/." "$EN_HOME/" \
-           && ( cd "$EN_HOME" && make main >/tmp/ethernova-build.log 2>&1 ); then
-            :
-        else
-            echo -e "${RED}  EtherNova could not be downloaded or prepared (see /tmp/ethernova-build.log). Everything else is installed; re-run the installer to retry.${NC}"
-            rm -rf "$EN_HOME"
-        fi
-        rm -rf "$EN_TMP"
-    fi
-    if [[ -x $EN_HOME/vpnserver && -x $EN_HOME/vpncmd ]]; then
-        id ethernova >/dev/null 2>&1 || useradd -r -M -s /usr/sbin/nologin ethernova
-        chown -R ethernova:ethernova "$EN_HOME"
-        mkdir -p /etc/sshws/ethernova
-        chmod 700 /etc/sshws/ethernova
-        cat > /usr/local/bin/ethernova-client << 'EN_CLIENT_EOF'
-#!/usr/bin/env python3
-"""EtherNova server manager - Script by Coldplay
-usage: ethernova-client add NAME [DAYS] | show NAME | list | remove NAME | passwd NAME | info | setup TCP UDP"""
-import csv, datetime, io, json, os, re, secrets, subprocess, sys, time
-
-HOME = os.environ.get("EN_HOME", "/opt/ethernova")
-DIR = os.environ.get("EN_CONF", "/etc/sshws/ethernova")
-PWFILE, USERS, PARAMS = DIR + "/admin.pw", DIR + "/users.json", DIR + "/params.env"
-HUB = "NOVA"
-NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
-PASS_RE = re.compile(r"^[A-Za-z0-9._~@%^+=-]{6,64}$")
-
-
-def die(msg):
-    print("error: " + msg, file=sys.stderr)
-    sys.exit(1)
-
-
-def params():
-    d = {}
-    try:
-        for line in open(PARAMS):
-            if "=" in line:
-                k, v = line.strip().split("=", 1)
-                d[k] = v
-    except OSError:
-        pass
-    return d
-
-
-def write(path, text, mode=0o600):
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
-    os.replace(tmp, path)
-
-
-def vpncmd(lines, port, password=None, csv_out=False, timeout=60):
-    """Runs one command script against the local server and returns the output."""
-    os.makedirs(DIR, mode=0o700, exist_ok=True)
-    path = os.path.join(DIR, ".cmd-" + secrets.token_hex(6))
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write("\n".join(lines) + "\n")
-    cmd = [HOME + "/vpncmd", "127.0.0.1:" + str(port), "/SERVER"]
-    if password:
-        cmd.append("/PASSWORD:" + password)
-    if csv_out:
-        cmd.append("/CSV")
-    cmd.append("/IN:" + path)
-    try:
-        p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, cwd=DIR)
-        out = p.stdout + p.stderr
-    except (OSError, subprocess.TimeoutExpired) as e:
-        die("the EtherNova server did not respond (%s)" % e)
-    finally:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-    if "Connection to the server failed" in out or "Access has been denied" in out:
-        die("cannot reach the EtherNova server (check: systemctl status ws-ethernova)")
-    return out
-
-
-def errors(out):
-    return [(int(m.group(1)), m.group(2).strip()) for m in re.finditer(r"Error occurred\. \(Error code: (\d+)\)\r?\n([^\r\n]*)", out)]
-
-
-def admin(lines, csv_out=False):
-    p = params()
-    return vpncmd(["Hub " + HUB] + lines, p.get("EN_TCP", "992"), open(PWFILE).read().strip(), csv_out)
-
-
-def table(out, first_col):
-    """Rows of a CSV table printed by vpncmd, as lists of fields."""
-    rows, on = [], False
-    for line in out.splitlines():
-        if line.startswith(first_col + ","):
-            on = True
-            rows.append(next(csv.reader([line])))
-            continue
-        if on:
-            if not line.strip() or line.startswith("VPN Server") or line.startswith("The command"):
-                break
-            rows.append(next(csv.reader([line])))
-    return rows
-
-
-def load_users():
-    try:
-        d = json.load(open(USERS))
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def host_name():
-    for p in ("/etc/sshws/domain",):
-        try:
-            v = open(p).read().strip()
-            if v:
-                return v
-        except OSError:
-            pass
-    try:
-        return subprocess.run(["curl", "-s", "-m", "5", "ifconfig.me"], capture_output=True, text=True, timeout=8).stdout.strip() or "SERVER_IP"
-    except (OSError, subprocess.TimeoutExpired):
-        return "SERVER_IP"
-
-
-def cert_pem():
-    path = os.path.join(DIR, "en-cert.pem")
-    pw = open(PWFILE).read().strip()
-    out = ""
-    for _ in range(3):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-        out = vpncmd(["ServerCertGet en-cert.pem"], params().get("EN_TCP", "992"), pw)
-        try:
-            with open(path) as f:
-                pem = f.read().strip()
-            os.remove(path)
-            if pem.startswith("-----BEGIN CERTIFICATE-----"):
-                return pem
-        except OSError:
-            pass
-        time.sleep(1)
-    die("could not read the server certificate: " + out[-120:].strip())
-
-
-def profile_text(name, password):
-    p = params()
-    lines = ["EtherNova profile (app: Settings > EtherNova)", "",
-             "Server:    " + host_name(), "TCP port:  " + p.get("EN_TCP", "992")]
-    if p.get("EN_UDP", "0") not in ("", "0"):
-        lines.append("UDP port:  " + p["EN_UDP"] + " (optional, choose UDP in the app)")
-    lines += ["Hub:       " + HUB + " (optional)", "Username:  " + name, "Password:  " + password, "",
-              "Server certificate (paste into the app):", cert_pem()]
-    return "\n".join(lines)
-
-
-def cmd_list():
-    out = admin(["UserList"], True)
-    for r in table(out, "User Name")[1:]:
-        print(r[0])
-
-
-def cmd_add(name, days="0", password=None):
-    if not NAME_RE.match(name):
-        die("name: 1-32 letters, digits, - or _")
-    if not days.isdigit() or int(days) > 3650:
-        die("days must be a number from 0 (never) to 3650")
-    password = password or secrets.token_urlsafe(9)
-    if not PASS_RE.match(password):
-        die("password: 6-64 letters, digits or . _ ~ @ % ^ + = -")
-    lines = ["UserCreate %s /GROUP:none /REALNAME:none /NOTE:none" % name,
-             "UserPasswordSet %s /PASSWORD:%s" % (name, password)]
-    lines += ["UserPolicySet %s /NAME:%s /VALUE:yes" % (name, n) for n in ("PrivacyFilter", "DHCPFilter", "DHCPNoServer", "NoBridge")]
-    if int(days):
-        when = (datetime.datetime.now() + datetime.timedelta(days=int(days))).strftime("%Y/%m/%d 00:00:00")
-        lines.append('UserExpiresSet %s /EXPIRES:"%s"' % (name, when))
-    out = admin(lines)
-    errs = errors(out)
-    if any(c == 66 for c, _ in errs):
-        die("that user already exists")
-    if errs:
-        die(errs[0][1])
-    users = load_users()
-    users[name] = {"password": password}
-    write(USERS, json.dumps(users))
-    print(profile_text(name, password))
-
-
-def cmd_show(name):
-    users = load_users()
-    if name not in users:
-        die("unknown user (its password is only known for users created with this tool)")
-    print(profile_text(name, users[name]["password"]))
-
-
-def kick(name):
-    out = admin(["SessionList"], True)
-    rows = table(out, "Session Name")
-    if len(rows) < 2 or "User Name" not in rows[0]:
-        return
-    ui = rows[0].index("User Name")
-    for r in rows[1:]:
-        if len(r) > ui and r[ui] == name and re.match(r"^[A-Za-z0-9_.-]+$", r[0]):
-            admin(["SessionDisconnect " + r[0]])
-
-
-def cmd_remove(name):
-    if not NAME_RE.match(name):
-        die("invalid name")
-    out = admin(["UserDelete " + name])
-    errs = errors(out)
-    if errs and not all(c == 29 for c, _ in errs):
-        die(errs[0][1])
-    kick(name)
-    users = load_users()
-    if users.pop(name, None) is not None:
-        write(USERS, json.dumps(users))
-    print("removed " + name)
-
-
-def cmd_passwd(name):
-    if not NAME_RE.match(name):
-        die("invalid name")
-    password = secrets.token_urlsafe(9)
-    errs = errors(admin(["UserPasswordSet %s /PASSWORD:%s" % (name, password)]))
-    if errs:
-        die(errs[0][1])
-    kick(name)
-    users = load_users()
-    users[name] = {"password": password}
-    write(USERS, json.dumps(users))
-    print(profile_text(name, password))
-
-
-def cmd_info():
-    p = params()
-    print("EtherNova server")
-    print("  Server:     " + host_name())
-    print("  TCP port:   " + p.get("EN_TCP", "?"))
-    print("  UDP port:   " + (p.get("EN_UDP", "0") if p.get("EN_UDP", "0") not in ("", "0") else "off"))
-    print("  Hub:        " + HUB + " (optional in the app)")
-    print("  Users:      ethernova-client add NAME [DAYS]   (also in the panel: EtherNova Manager)")
-    print("  Certificate (paste into the app):")
-    print(cert_pem())
-
-
-def wait_ready(port, password=None, tries=30):
-    for _ in range(tries):
-        try:
-            out = subprocess.run([HOME + "/vpncmd", "127.0.0.1:%s" % port, "/SERVER"] + (["/PASSWORD:" + password] if password else []) + ["/CMD", "ListenerList"],
-                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, cwd=DIR).stdout
-            if "TCP " in out:
-                return True
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        time.sleep(1)
-    return False
-
-
-def patch_config():
-    """Turns off the vendor's dynamic DNS, NAT traversal and web console. The server must be stopped."""
-    path = HOME + "/vpn_server.config"
-    text = open(path, "rb").read().decode("latin-1")
-    for pat in (r"(declare DDnsClient\r?\n\s*\{\r?\n\s*bool Disabled )false", r"(bool DisableNatTraversal )false", r"(bool DisableJsonRpcWebApi )false"):
-        text = re.sub(pat, r"\1true", text)
-    with open(path, "r+b") as f:
-        f.write(text.encode("latin-1"))
-        f.truncate()
-
-
-def systemctl(*args):
-    if not os.environ.get("EN_NOSYSTEMD"):
-        subprocess.run(["systemctl"] + list(args), stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
-
-
-def cmd_setup(tcp, udp):
-    if not (tcp.isdigit() and 1 <= int(tcp) <= 65535 and udp.isdigit() and 0 <= int(udp) <= 65535):
-        die("usage: setup TCP_PORT UDP_PORT (0 = no UDP)")
-    os.makedirs(DIR, mode=0o700, exist_ok=True)
-    fresh = not os.path.exists(PWFILE)
-    if fresh:
-        port0, pw = "5555", secrets.token_hex(16)
-        if not wait_ready(port0):
-            die("the EtherNova server did not start")
-        out = vpncmd(["ServerPasswordSet " + pw], port0)
-        if "completed successfully" not in out:
-            die("could not set the administrator password")
-        write(PWFILE, pw + "\n")
-    else:
-        pw = open(PWFILE).read().strip()
-        port0 = params().get("EN_TCP", tcp)
-        if not wait_ready(port0, pw):
-            die("the EtherNova server did not start")
-    lines = ["ListenerCreate " + tcp]
-    lines += ["ListenerDelete " + p for p in ("443", "992", "1194") if p != tcp]
-    lines += [
-        "HubCreate %s /PASSWORD:%s" % (HUB, secrets.token_hex(12)), "HubDelete DEFAULT",
-        "OpenVpnEnable yes /PORTS:" + udp, "SstpEnable no", "VpnOverIcmpDnsEnable /ICMP:no /DNS:no", "VpnAzureSetEnable no",
-        "IPsecEnable /L2TP:no /L2TPRAW:no /ETHERIP:no /PSK:%s /DEFAULTHUB:%s" % (secrets.token_hex(8), HUB),
-        "Hub " + HUB, "SecureNatEnable",
-        "DhcpSet /START:192.168.30.10 /END:192.168.30.200 /MASK:255.255.255.0 /EXPIRE:7200 /GW:192.168.30.1 /DNS:1.1.1.1 /DNS2:8.8.8.8 /DOMAIN:none /LOG:no",
-        "NatSet /MTU:1500 /TCPTIMEOUT:7200 /UDPTIMEOUT:60 /LOG:no", "LogDisable packet", "LogDisable security"]
-    vpncmd(lines, port0, pw if not fresh else pw)
-    if fresh and tcp != port0:
-        vpncmd(["ListenerDelete " + port0, "ServerCertRegenerate " + host_name()], tcp, pw)
-    elif fresh:
-        vpncmd(["ServerCertRegenerate " + host_name()], tcp, pw)
-    write(PARAMS, "EN_TCP=%s\nEN_UDP=%s\nEN_PORT=%s\n" % (tcp, udp, tcp), 0o600)
-    if fresh and not os.environ.get("EN_NOPATCH"):
-        systemctl("stop", "ws-ethernova")
-        patch_config()
-        systemctl("start", "ws-ethernova")
-        wait_ready(tcp, pw)
-    out = vpncmd(["ListenerList"], tcp, pw)
-    if ("TCP " + tcp) not in out:
-        die("the EtherNova listener was not created")
-    print("ok=1")
-
-
-def main():
-    a = sys.argv[1:]
-    if not a:
-        print(__doc__)
-        return
-    c = a[0]
-    if c == "list":
-        cmd_list()
-    elif c == "add" and len(a) >= 2:
-        cmd_add(a[1], a[2] if len(a) > 2 else "0")
-    elif c == "show" and len(a) == 2:
-        cmd_show(a[1])
-    elif c == "remove" and len(a) == 2:
-        cmd_remove(a[1])
-    elif c == "passwd" and len(a) == 2:
-        cmd_passwd(a[1])
-    elif c == "info":
-        cmd_info()
-    elif c == "setup" and len(a) == 3:
-        cmd_setup(a[1], a[2])
-    else:
-        print(__doc__)
-        sys.exit(1)
-
-
-main()
-EN_CLIENT_EOF
-        chmod 755 /usr/local/bin/ethernova-client
-        ln -sf /usr/local/bin/ethernova-client /usr/local/bin/ethernova-info
-        # its sockets may not open new connections to this server (loopback or its own addresses): VPN users cannot reach local services
-        cat > /usr/local/bin/ethernova-guard << 'EN_GUARD_EOF'
-#!/bin/bash
-# EtherNova guard: VPN users cannot reach services on this server through it - Script by Coldplay
-U=$(id -u ethernova 2>/dev/null) || exit 0
-for m in xt_owner xt_conntrack; do modprobe "$m" 2>/dev/null; done
-for ipt in iptables ip6tables; do
-    command -v "$ipt" >/dev/null 2>&1 || continue
-    while "$ipt" -D OUTPUT -o lo -m owner --uid-owner "$U" -m conntrack --ctstate NEW -j DROP 2>/dev/null; do :; done
-    [[ ${1:-apply} == apply ]] && { "$ipt" -I OUTPUT 1 -o lo -m owner --uid-owner "$U" -m conntrack --ctstate NEW -j DROP 2>/dev/null || true; }
-done
-exit 0
-EN_GUARD_EOF
-        chmod 755 /usr/local/bin/ethernova-guard
-        cat > /etc/systemd/system/ws-ethernova.service << 'EOF'
-[Unit]
-Description=EtherNova VPN server managed by the VPN panel
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=ethernova
-Group=ethernova
-WorkingDirectory=/opt/ethernova
-AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_RAW
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW
-NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectHome=yes
-ProtectSystem=full
-ExecStartPre=+/bin/chown -R ethernova:ethernova /opt/ethernova
-ExecStartPre=+/bin/sh -c 'find /opt/ethernova/server_log /opt/ethernova/security_log /opt/ethernova/packet_log -type f -mtime +3 -delete 2>/dev/null; exit 0'
-ExecStart=/opt/ethernova/vpnserver execsvc
-ExecStartPost=+/usr/local/bin/ethernova-guard apply
-ExecStopPost=+/usr/local/bin/ethernova-guard clear
-Restart=on-failure
-RestartSec=5
-LimitNOFILE=65536
-
-[Install]
-WantedBy=multi-user.target
-EOF
-        systemctl daemon-reload
-        systemctl enable ws-ethernova >/dev/null 2>&1
-        systemctl restart ws-ethernova
-        EN_RES=$(/usr/local/bin/ethernova-client setup "$EN_TCP" "$EN_UDP" 2>&1)
-        if [[ $EN_RES == *ok=1* ]] && systemctl is-active --quiet ws-ethernova; then
-            EN_OK=1
-            echo -e "  Ready. TCP ${EN_TCP}, UDP ${EN_UDP}. Create users in the panel (EtherNova Manager) or with: ethernova-client add NAME [DAYS]"
-        else
-            echo -e "${RED}  EtherNova setup failed: ${EN_RES} (check: journalctl -u ws-ethernova). Re-run the installer to retry.${NC}"
-        fi
-    fi
-fi
-
-# ---------- ECLIPSE (TLS-camouflaged tunnel; this project's own protocol) ----------
-echo -e "${YELLOW}[20/20] Installing ECLIPSE (TLS-camouflaged tunnel)...${NC}"
+# ---------- ECLIPSE (this project's own protocol: a TLS-camouflaged mode and a plain, no-TLS mode) ----------
+echo -e "${YELLOW}Installing ECLIPSE...${NC}"
 ECLIPSE_OK=0
-eclipse_port_free() { ! ss -H -lnt "sport = :$1" 2>/dev/null | grep -q .; }
 mkdir -p /etc/sshws/eclipse
 chmod 700 /etc/sshws/eclipse
 if [[ -s /etc/sshws/eclipse/params.env ]]; then
     . /etc/sshws/eclipse/params.env
-else
-    ECLIPSE_PORT=443
-    while ! eclipse_port_free "$ECLIPSE_PORT"; do ECLIPSE_PORT=$((ECLIPSE_PORT + 1)); done
-    ECLIPSE_TARGET=127.0.0.1:${SSH_PORT:-22}
 fi
+ECLIPSE_TLS_TARGET=${ECLIPSE_TLS_TARGET:-127.0.0.1:${SSH_PORT:-22}}
+ECLIPSE_PLAIN_TARGET=${ECLIPSE_PLAIN_TARGET:-127.0.0.1:${SSH_PORT:-22}}
+# Ports are chosen in the panel (ECLIPSE Manager) — nothing is automatic, same as WS/WSS.
 cat > /etc/sshws/eclipse/params.env << ENV
-ECLIPSE_PORT=$ECLIPSE_PORT
-ECLIPSE_TARGET=$ECLIPSE_TARGET
+ECLIPSE_TLS_PORT=${ECLIPSE_TLS_PORT:-}
+ECLIPSE_TLS_TARGET=$ECLIPSE_TLS_TARGET
+ECLIPSE_PLAIN_PORT=${ECLIPSE_PLAIN_PORT:-}
+ECLIPSE_PLAIN_TARGET=$ECLIPSE_PLAIN_TARGET
 ENV
 if [[ ! -s /etc/sshws/eclipse/psk ]]; then
     openssl rand -base64 24 > /etc/sshws/eclipse/psk
     chmod 600 /etc/sshws/eclipse/psk
 fi
 # Prefer the real Let's Encrypt certificate already issued for $DOMAIN (so clients do normal certificate
-# validation, no pin needed); fall back to a self-signed certificate, same as QUICStorm's own certificate.
+# validation, no pin needed) for the TLS mode; fall back to a self-signed certificate. The plain mode
+# needs no certificate at all.
 if [[ -n $DOMAIN && -f $LE_DIR/fullchain.pem && -f $LE_DIR/privkey.pem ]]; then
     ln -sf "$LE_DIR/fullchain.pem" /etc/sshws/eclipse/fullchain.pem
     ln -sf "$LE_DIR/privkey.pem" /etc/sshws/eclipse/privkey.pem
@@ -9056,7 +4985,7 @@ sed -i '/^ECLIPSE_SNI=/d' /etc/sshws/eclipse/params.env
 echo "ECLIPSE_SNI=$ECLIPSE_SNI" >> /etc/sshws/eclipse/params.env
 
 # A boring, real local page: anyone without the passphrase (including a prober) is transparently handed
-# this instead of any sign a tunnel exists.
+# this instead of any sign a tunnel exists. Used as --fallback by both modes.
 mkdir -p /var/www/eclipse-decoy
 if [[ ! -s /var/www/eclipse-decoy/index.html ]]; then
     cat > /var/www/eclipse-decoy/index.html << 'HTML'
@@ -9083,674 +5012,712 @@ WantedBy=multi-user.target
 EOF
 
 if [[ ! -x /usr/local/bin/eclipse-server ]]; then
-    apt-get install -y --no-install-recommends build-essential pkg-config >/dev/null 2>&1
+    apt-get install -y --no-install-recommends build-essential pkg-config cmake libclang-dev >/dev/null 2>&1
+    build_swap_on
     eclipse_tmp=$(mktemp -d -p /var/tmp)
     base64 -d > "$eclipse_tmp/eclipse-src.tar.gz" << 'ECLIPSE_SRC_B64'
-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
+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
+W+bjAKgCAA==
 ECLIPSE_SRC_B64
     (
         cd "$eclipse_tmp" || exit 1
@@ -9773,36 +5740,72 @@ if [[ -x /usr/local/bin/eclipse-server ]]; then
 # Shows what to enter in the app: Settings > ECLIPSE
 D=/etc/sshws/eclipse
 . $D/params.env 2>/dev/null
-echo "ECLIPSE server     : ${ECLIPSE_SNI}:${ECLIPSE_PORT}  (or this server's IP:${ECLIPSE_PORT})"
-echo "Camouflage (SNI): ${ECLIPSE_SNI}"
 echo "Passphrase      : $(cat $D/psk 2>/dev/null)"
-echo "Forwards to     : ${ECLIPSE_TARGET}"
-if [[ "$ECLIPSE_SNI" == "eclipse.local" ]]; then
-    echo "Certificate pin : $(openssl x509 -in $D/fullchain.pem -outform der 2>/dev/null | openssl dgst -sha256 -hex | awk '{print $2}')"
-    echo "(self-signed certificate: paste the pin above into the app's Certificate pin field)"
+echo
+if [[ -n $ECLIPSE_TLS_PORT ]]; then
+    echo "ECLIPSE (TLS)   : ${ECLIPSE_SNI}:${ECLIPSE_TLS_PORT}  (or this server's IP:${ECLIPSE_TLS_PORT})"
+    echo "Camouflage (SNI): ${ECLIPSE_SNI}"
+    echo "Forwards to     : ${ECLIPSE_TLS_TARGET}"
+    if [[ "$ECLIPSE_SNI" == "eclipse.local" ]]; then
+        echo "Certificate pin : $(openssl x509 -in $D/fullchain.pem -outform der 2>/dev/null | openssl dgst -sha256 -hex | awk '{print $2}')"
+        echo "(self-signed certificate: paste the pin above into the app's Certificate pin field)"
+    else
+        echo "Certificate pin : (not needed - using the real certificate for ${ECLIPSE_SNI})"
+    fi
 else
-    echo "Certificate pin : (not needed - using the real certificate for ${ECLIPSE_SNI})"
+    echo "ECLIPSE (TLS)   : not configured (panel > ECLIPSE Manager)"
+fi
+echo
+if [[ -n $ECLIPSE_PLAIN_PORT ]]; then
+    echo "ECLIPSE (plain) : this server's IP:${ECLIPSE_PLAIN_PORT}  (no TLS, no SNI, no certificate)"
+    echo "Forwards to     : ${ECLIPSE_PLAIN_TARGET}"
+else
+    echo "ECLIPSE (plain) : not configured (panel > ECLIPSE Manager)"
 fi
 VI_EOF
     chmod 755 /usr/local/bin/eclipse-info
-    cat > /etc/systemd/system/ws-eclipse.service << 'EOF'
+    cat > /etc/systemd/system/ws-eclipse-tls.service << 'EOF'
 [Unit]
-Description=ECLIPSE server (TLS-camouflaged tunnel) managed by the VPN panel
+Description=ECLIPSE server, TLS mode (camouflaged tunnel) managed by the VPN panel
 After=network-online.target ssh.service ws-eclipse-decoy.service
 Wants=ws-eclipse-decoy.service
 
 [Service]
 Type=simple
 User=nobody
-RuntimeDirectory=ws-eclipse
+RuntimeDirectory=ws-eclipse-tls
 RuntimeDirectoryMode=0700
 EnvironmentFile=-/etc/sshws/eclipse/params.env
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/eclipse/fullchain.pem /run/ws-eclipse/fullchain.pem
-ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/eclipse/privkey.pem /run/ws-eclipse/privkey.pem
-ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/eclipse/psk /run/ws-eclipse/psk
-ExecStart=/usr/local/bin/eclipse-server --listen 0.0.0.0:${ECLIPSE_PORT} --target ${ECLIPSE_TARGET} --fallback 127.0.0.1:8877 --psk-file /run/ws-eclipse/psk --cert /run/ws-eclipse/fullchain.pem --key /run/ws-eclipse/privkey.pem
+ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/eclipse/fullchain.pem /run/ws-eclipse-tls/fullchain.pem
+ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/eclipse/privkey.pem /run/ws-eclipse-tls/privkey.pem
+ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/eclipse/psk /run/ws-eclipse-tls/psk
+ExecStart=/usr/local/bin/eclipse-server --listen 0.0.0.0:${ECLIPSE_TLS_PORT} --target ${ECLIPSE_TLS_TARGET} --fallback 127.0.0.1:8877 --psk-file /run/ws-eclipse-tls/psk --cert /run/ws-eclipse-tls/fullchain.pem --key /run/ws-eclipse-tls/privkey.pem
+NoNewPrivileges=true
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    cat > /etc/systemd/system/ws-eclipse-plain.service << 'EOF'
+[Unit]
+Description=ECLIPSE server, plain/no-TLS mode managed by the VPN panel
+After=network-online.target ssh.service ws-eclipse-decoy.service
+Wants=ws-eclipse-decoy.service
+
+[Service]
+Type=simple
+User=nobody
+RuntimeDirectory=ws-eclipse-plain
+RuntimeDirectoryMode=0700
+EnvironmentFile=-/etc/sshws/eclipse/params.env
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+ExecStartPre=+/usr/bin/install -m 0600 -o nobody /etc/sshws/eclipse/psk /run/ws-eclipse-plain/psk
+ExecStart=/usr/local/bin/eclipse-server --listen 0.0.0.0:${ECLIPSE_PLAIN_PORT} --target ${ECLIPSE_PLAIN_TARGET} --fallback 127.0.0.1:8877 --psk-file /run/ws-eclipse-plain/psk --no-tls
 NoNewPrivileges=true
 Restart=always
 RestartSec=3
@@ -9813,32 +5816,18 @@ WantedBy=multi-user.target
 EOF
     systemctl daemon-reload
     systemctl enable --now ws-eclipse-decoy >/dev/null 2>&1
-    systemctl enable --now ws-eclipse >/dev/null 2>&1
-    if systemctl is-active --quiet ws-eclipse; then
-        ECLIPSE_OK=1
-        echo -e "  Ready on port ${ECLIPSE_PORT}, forwarding to ${ECLIPSE_TARGET}. Run ${WHITE}eclipse-info${NC} for what to enter in the app."
-    else
-        echo -e "${RED}  ECLIPSE failed to start (check: journalctl -u ws-eclipse). Re-run the installer to retry.${NC}"
-    fi
+    # Neither mode is started here: each turns on only once it has a port (panel > ECLIPSE Manager),
+    # exactly like WS/WSS. eclipse_apply() in the panel does the enable+restart for whichever mode
+    # you configure.
+    [[ -n $ECLIPSE_TLS_PORT ]] && { systemctl enable --now ws-eclipse-tls >/dev/null 2>&1; }
+    [[ -n $ECLIPSE_PLAIN_PORT ]] && { systemctl enable --now ws-eclipse-plain >/dev/null 2>&1; }
+    ECLIPSE_OK=1
+    echo -e "  ECLIPSE built. Choose a port for TLS mode and/or plain mode in the panel (ECLIPSE Manager) to turn each on."
 else
     echo -e "${RED}  The ECLIPSE server could not be built (see /tmp/eclipse-build.log). Everything else is installed; re-run the installer to retry.${NC}"
 fi
-if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
-    ufw allow "${ECLIPSE_PORT}/tcp" >/dev/null 2>&1
-fi
 build_swap_off
 apt-get clean >/dev/null 2>&1
-
-# open the UDP ports of the new protocols when ufw is active (the cloud firewall of your VPS provider may need them too)
-if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
-    ufw allow "${AWG_PORT}/udp" >/dev/null 2>&1
-    ufw allow "${WG_PORT}/udp" >/dev/null 2>&1
-    ufw allow "${UDPC_LISTEN}/udp" >/dev/null 2>&1
-    if [[ $EN_OK == 1 ]]; then
-        ufw allow "${EN_TCP}/tcp" >/dev/null 2>&1
-        [[ $EN_UDP != 0 ]] && ufw allow "${EN_UDP}/udp" >/dev/null 2>&1
-    fi
-fi
 
 # ---------- automatic reboot every 48 hours (every service starts again at boot) ----------
 cat > /usr/local/bin/ws-autoreboot << 'AR_EOF'
@@ -9930,53 +5919,14 @@ else
     echo -e " Torrent block : ${RED}not active${NC} (run: torrent-block apply)"
 fi
 echo -e " Speed limits  : ${WHITE}per user (menu option 10)${NC}"
-if [[ $SDNS_OK == 1 ]]; then
-    echo -e " SlowDNS       : ${WHITE}ready${NC} (nameserver and engine: panel > SlowDNS Manager)"
-else
-    echo -e " SlowDNS       : ${RED}not installed${NC} (see /tmp/dnstt-build.log, re-run the installer)"
-fi
-if [[ $UDPC_OK == 1 ]]; then
-    echo -e " UDP Custom    : ${WHITE}ready${NC} (app settings: udpcustom-info)"
-else
-    echo -e " UDP Custom    : ${RED}not installed${NC} (see /tmp/udpcustom-build.log, re-run the installer)"
-fi
-if [[ $AWG_OK == 1 ]]; then
-    echo -e " AmneziaWG     : ${WHITE}ready${NC} (UDP ${AWG_PORT}; create profiles: awg-client add NAME)"
-else
-    echo -e " AmneziaWG     : ${RED}not installed${NC} (see /tmp/awg-build.log, re-run the installer)"
-fi
-if [[ $SS_OK == 1 ]]; then
-    echo -e " QUICStorm     : ${WHITE}ready${NC} (set the nameserver: panel > QUICStorm Manager; app settings: quicstorm-info)"
-else
-    echo -e " QUICStorm     : ${RED}not installed${NC} (see /tmp/slipstream-build.log, re-run the installer)"
-fi
-if [[ $EN_OK == 1 ]]; then
-    echo -e " EtherNova     : ${WHITE}ready${NC} (TCP ${EN_TCP}, UDP ${EN_UDP}; users: panel > EtherNova Manager or ethernova-client add NAME)"
-else
-    echo -e " EtherNova     : ${RED}not installed${NC} (see /tmp/ethernova-build.log, re-run the installer)"
-fi
-if [[ $WG_OK == 1 ]]; then
-    echo -e " WireGuard     : ${WHITE}ready${NC} (UDP ${WG_PORT}; create profiles: wg-client add NAME or panel > WireGuard Manager)"
-else
-    echo -e " WireGuard     : ${RED}not installed${NC} (re-run the installer)"
-fi
 if [[ $ECLIPSE_OK == 1 ]]; then
-    echo -e " ECLIPSE          : ${WHITE}ready${NC} (TCP ${ECLIPSE_PORT} -> ${ECLIPSE_TARGET}; app settings: eclipse-info or panel > ECLIPSE Manager)"
+    echo -e " ECLIPSE (TLS) : ${WHITE}$( [[ -n $ECLIPSE_TLS_PORT ]] && echo "ready, TCP ${ECLIPSE_TLS_PORT}" || echo "built, not configured yet" )${NC} (panel > ECLIPSE Manager, or eclipse-info)"
+    echo -e " ECLIPSE (plain): ${WHITE}$( [[ -n $ECLIPSE_PLAIN_PORT ]] && echo "ready, TCP ${ECLIPSE_PLAIN_PORT}" || echo "built, not configured yet" )${NC} (panel > ECLIPSE Manager, or eclipse-info)"
 else
-    echo -e " ECLIPSE          : ${RED}not installed${NC} (see /tmp/eclipse-build.log, re-run the installer)"
+    echo -e " ECLIPSE       : ${RED}not installed${NC} (see /tmp/eclipse-build.log, re-run the installer)"
 fi
-echo -e " Auto reboot   : ${WHITE}every 48 hours${NC} (turn off: ws-autoreboot off, or menu option 17)"
-echo -e " Ports / NS    : ${WHITE}panel > Settings, or menu option 14${NC}"
-if [[ $OVPN_OK == 1 ]]; then
-    echo -e " OpenVPN       : ${WHITE}ready${NC} (ports and methods: panel > OpenVPN Manager)"
-else
-    echo -e " OpenVPN       : ${RED}not installed${NC} (re-run the installer)"
-fi
-if [[ -n $XRAY_VER ]]; then
-    echo -e " Xray-core     : ${WHITE}${XRAY_VER}${NC} (inbounds: panel > Xray Manager)"
-else
-    echo -e " Xray-core     : ${RED}not installed${NC} (retry: panel > Xray Manager, or menu option 13)"
-fi
+echo -e " Auto reboot   : ${WHITE}every 48 hours${NC} (turn off: ws-autoreboot off, or menu option 15)"
+echo -e " Ports / NS    : ${WHITE}panel > Settings, or menu option 13${NC}"
 if [[ $PANEL_OK == 1 ]]; then
     PANEL_HOST=${DOMAIN:-$(curl -s -m 5 ifconfig.me 2>/dev/null)}
     [[ -z $PANEL_HOST ]] && PANEL_HOST=$(hostname -I | awk '{print $1}')
